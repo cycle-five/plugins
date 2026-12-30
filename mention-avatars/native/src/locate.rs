@@ -17,6 +17,33 @@ pub struct Found {
    pub push:  usize,
    pub image: usize,
    pub emoji: usize,
+   pub boxes: Boxes,
+}
+
+/// How this build lays out an inline box. 2.0.101989 added a field between
+/// the image's label and its alt text.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize, Debug)]
+pub enum Boxes {
+   Short,
+   Long,
+}
+
+/// Reads the layout from `push`, which orders boxes by their text offset and
+/// copies whole ones. Some builds inline the search that loads the offset.
+fn boxes(ix: &Index<'_>, push: usize) -> Result<Boxes, String> {
+   let steps = ix.func(push)?.flat_steps();
+   let fits = |at: isize, size: u64| {
+      steps.iter().any(|s| {
+         matches!(s.op, Op::Offset { offset, .. } | Op::Load { offset, size: 8, .. } if offset == at)
+      }) && steps
+         .iter()
+         .any(|s| matches!(s.op, Op::Imm { value, .. } if value == size))
+   };
+   match (fits(0x68, 0x98), fits(0x80, 0xB0)) {
+      (true, false) => Ok(Boxes::Short),
+      (false, true) => Ok(Boxes::Long),
+      _ => Err("unknown inline box layout".into()),
+   }
 }
 
 fn one<T>(mut values: Vec<T>, what: &str) -> Result<T, String> {
@@ -156,6 +183,7 @@ pub fn locate(ix: &Index<'_>) -> Result<Found, String> {
       "URL image",
    )?;
    let emoji = emoji(ix)?;
+   let boxes = boxes(ix, push)?;
    let runs = render.steps();
    let stride = runs.iter().any(|s| {
       match ix.isa {
@@ -189,6 +217,7 @@ pub fn locate(ix: &Index<'_>) -> Result<Found, String> {
       push,
       image,
       emoji,
+      boxes,
    })
 }
 

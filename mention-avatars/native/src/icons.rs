@@ -5,6 +5,7 @@ use std::{
    ffi::c_void,
    mem::{
       MaybeUninit,
+      offset_of,
       transmute,
    },
    sync::{
@@ -19,7 +20,10 @@ use std::{
    },
 };
 
-use crate::locate::Found;
+use crate::locate::{
+   Boxes,
+   Found,
+};
 
 const SIZE: f32 = 16.0;
 const DOT: &str = "role-mention-dot";
@@ -162,10 +166,13 @@ pub fn install(found: Found) -> Result<(), String> {
 struct Text([MaybeUninit<u64>; 21]);
 #[repr(C)]
 struct Image([MaybeUninit<u64>; 4]);
+/// `ADDED` is the words of [`Boxes::Long`]'s extra field, whose tag is 0 for
+/// the images Phoenix builds itself.
 #[repr(C)]
-struct Inline {
+struct Inline<const ADDED: usize> {
    image:      Image,
    label:      [usize; 3],
+   added:      [usize; ADDED],
    alt:        [usize; 3],
    id:         [usize; 3],
    offset:     usize,
@@ -176,10 +183,14 @@ struct Inline {
    baseline:   f32,
    radius:     f32,
 }
-const _: () = assert!(size_of::<Inline>() == 0x98 && size_of::<Text>() == 0xA8);
+type Short = Inline<0>;
+type Long = Inline<3>;
+const _: () =
+   assert!(size_of::<Short>() == 0x98 && size_of::<Long>() == 0xB0 && size_of::<Text>() == 0xA8);
+const _: () = assert!(offset_of!(Short, offset) == 0x68 && offset_of!(Long, offset) == 0x80);
 
 type Pill = unsafe extern "C" fn(*mut Text, *const usize, usize, usize, usize, usize) -> Text;
-type Push = unsafe extern "C" fn(*mut Text, *mut Inline) -> Text;
+type Push = unsafe extern "C" fn(*mut Text, *mut c_void) -> Text;
 type UrlImage = unsafe extern "C" fn(*const [usize; 3], u8, f32) -> Image;
 type EmojiImage = unsafe extern "C" fn(*const u8, usize, f32) -> Image;
 
@@ -271,9 +282,28 @@ unsafe fn decorate(found: &Found, text: *mut Text, layout: *const usize, start: 
    if unsafe { image.0[0].assume_init() } != 4 {
       return;
    }
-   let mut item = Inline {
+   // SAFETY: the text is the caller's, and the locator read which layout this
+   // build's boxes have.
+   unsafe {
+      match found.boxes {
+         Boxes::Short => insert::<0>(found, text, image, name, user),
+         Boxes::Long => insert::<3>(found, text, image, name, user),
+      }
+   }
+   DRAWN.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe fn insert<const ADDED: usize>(
+   found: &Found,
+   text: *mut Text,
+   image: Image,
+   name: &'static str,
+   user: bool,
+) {
+   let mut item = Inline::<ADDED> {
       image,
       label: label(name),
+      added: [0; ADDED],
       alt: [0xFF, 0, 0],
       id: label(if user {
          "user-mention-avatar"
@@ -293,7 +323,7 @@ unsafe fn decorate(found: &Found, text: *mut Text, layout: *const usize, start: 
    unsafe {
       let boxes = (*text).0[19].assume_init() as *mut usize;
       let dot = if !user && !boxes.is_null() && boxes.add(2).read() != 0 {
-         let first = boxes.add(1).read() as *mut Inline;
+         let first = boxes.add(1).read() as *mut Inline<ADDED>;
          let id = std::ptr::addr_of!((*first).id);
          if (*first).image.0[0].assume_init() == 9
             && id.cast::<u8>().read() == 0x18
@@ -311,10 +341,9 @@ unsafe fn decorate(found: &Found, text: *mut Text, layout: *const usize, start: 
          dot.write(item)
       } else {
          let push: Push = transmute(found.push);
-         text.write(push(text, &raw mut item));
+         text.write(push(text, (&raw mut item).cast()));
       }
    }
-   DRAWN.fetch_add(1, Ordering::Relaxed);
 }
 #[cfg(test)]
 mod tests {

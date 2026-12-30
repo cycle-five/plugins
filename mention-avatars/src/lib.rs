@@ -286,7 +286,7 @@ struct MentionAvatars;
    tags: Hook,
    grants: [gateway, discord_read, native],
    description: "Shows avatars in user mentions and role icons in role mentions",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "Ven, SerStars (Vencord)",
    platform: ["windows-x86_64","macos-arm64"],
    min_sunbird: "2026.12.06.2239",
