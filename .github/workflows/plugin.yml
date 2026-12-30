@@ -115,6 +115,12 @@ jobs:
               cp "${libs[0]}" "$RUNNER_TEMP/native/$plugin/$PLATFORM.$EXT"
             )
           done
+      - name: Check its locators on the pinned Discord builds
+        if: steps.native.outputs.workspaces != ''
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: bash registry/check-discord.sh "${PLATFORM/arm64/aarch64}" "$TARGET" "$PLUGIN"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.native.outputs.workspaces != ''
         with:
