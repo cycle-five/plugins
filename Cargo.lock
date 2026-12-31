@@ -141,8 +141,13 @@ dependencies = [
 name = "message-logger"
 version = "0.7.0"
 dependencies = [
+ "message-search",
  "sunbird-sdk 0.8.7 (git+https://github.com/sunbird-tools/sunbird?rev=cdec3eb97afc9db66ec8cce32b023ae900bc2626)",
 ]
+
+[[package]]
+name = "message-search"
+version = "0.1.0"
 
 [[package]]
 name = "permissions-viewer"

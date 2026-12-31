@@ -11,4 +11,5 @@ test       = false
 doctest    = false
 
 [dependencies]
+message-search = { path = "search" }
 sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "cdec3eb97afc9db66ec8cce32b023ae900bc2626" }
