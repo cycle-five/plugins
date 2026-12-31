@@ -55,9 +55,7 @@ use sunbird::plugin::{
    },
    settings::{
       Kind,
-      Select,
       Spec,
-      SwitchSpec,
    },
    storage,
    stores::{
@@ -147,7 +145,8 @@ struct Options {
    #[setting(
       key = "keepEdits",
       title = "Keep edit history",
-      description = "Show earlier versions under edited messages",
+      description = "Record earlier versions of edited messages and show them. Turning it off \
+                     keeps what was already recorded",
       default = true
    )]
    keep_edits:           bool,
@@ -224,6 +223,27 @@ struct Options {
       default = 30.0
    )]
    days_to_keep:         f64,
+   #[setting(
+      key = "toastSilentDelete",
+      title = "Notify about silent deletes",
+      description = "Show a notice when a silent delete is blocked",
+      default = true
+   )]
+   toast_silent_delete:  bool,
+   #[setting(
+      key = "toastImportFailed",
+      title = "Notify when old history can't be imported",
+      description = "Show a notice when history saved by an earlier version can't be imported",
+      default = true
+   )]
+   toast_import_failed:  bool,
+   #[setting(
+      key = "toastSaveFailed",
+      title = "Notify when history can't be saved",
+      description = "Show a notice when changes to saved history can't be written",
+      default = true
+   )]
+   toast_save_failed:    bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
@@ -1554,7 +1574,9 @@ impl Plugin for MessageLogger {
                   PLACEHOLDERS.with_borrow_mut(|placeholders| {
                      placeholders.insert(id);
                   });
-                  toast("Detected a silent delete; the original message is kept");
+                  if options.toast_silent_delete {
+                     toast("Detected a silent delete; the original message is kept");
+                  }
                   return Verdict::Drop;
                }
             }
@@ -1617,6 +1639,7 @@ impl Plugin for MessageLogger {
                .unwrap_or_default();
             let known = changes.len();
             if let Some(old) = &old
+               && options.keep_edits
                && old.content != content
             {
                changes.push(Change {
@@ -1647,17 +1670,25 @@ impl Plugin for MessageLogger {
                }));
                value.set("attachments", &attachments.to_json());
                let _ = set_raw_json(payload, &value.to_text());
-               changes.push(Change {
-                  text: removed
-                     .iter()
-                     .map(|attachment| attachment.filename.clone())
-                     .collect::<Vec<_>>()
-                     .join(", "),
-                  removed: true,
-                  at,
-               });
+               if options.keep_edits {
+                  changes.push(Change {
+                     text: removed
+                        .iter()
+                        .map(|attachment| attachment.filename.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                     removed: true,
+                     at,
+                  });
+               }
             }
             let changed = changes.len() != known;
+            // With `keepEdits` off an edit adds no version, yet a saved row
+            // must still get the new text, or a later edit would record a
+            // version the message had long replaced.
+            let stale = old
+               .as_ref()
+               .is_some_and(|entry| has_history(entry) && entry.content != content);
             if changes.len() > CHANGES_LIMIT {
                changes.drain(..changes.len() - CHANGES_LIMIT);
             }
@@ -1692,6 +1723,8 @@ impl Plugin for MessageLogger {
             } else if old.is_none() {
                // The preceding version may only exist on disk after a restart.
                history::request(id);
+            } else if stale {
+               history::changed(id);
             }
             Verdict::Keep
          },
@@ -2451,141 +2484,18 @@ async fn resolve_names(id: u64) {
 }
 
 fn define_settings() {
-   let options = Options::load();
-   let _ = options;
-   sunbird::plugin::settings::define(&[
-      Spec {
-         key:         "deleteStyle".to_owned(),
-         title:       "Delete style".to_owned(),
-         description: Some("The style of deleted messages".to_owned()),
-         kind:        Kind::Select(Select {
-            options: DeleteStyle::choices(),
-            default: DeleteStyle::Text.as_str().to_owned(),
-         }),
-      },
-      Spec {
-         key:         "keepDeleted".to_owned(),
-         title:       "Keep deleted messages".to_owned(),
-         description: Some("Keep deleted messages, in red".to_owned()),
-         kind:        Kind::Switch(SwitchSpec {
-            default: true,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "collapseDeleted".to_owned(),
-         title:       "Collapse deleted messages".to_owned(),
-         description: Some(
-            "Fold deleted messages into one row, like blocked ones. Desktop only".to_owned(),
-         ),
-         kind:        Kind::Switch(SwitchSpec {
-            default: false,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "keepEdits".to_owned(),
-         title:       "Keep edit history".to_owned(),
-         description: Some("Show earlier versions under edited messages".to_owned()),
-         kind:        Kind::Switch(SwitchSpec {
-            default: true,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "keepAttachments".to_owned(),
-         title:       "Keep removed attachments".to_owned(),
-         description: Some("Leave attachments an edit took off the message in place".to_owned()),
-         kind:        Kind::Switch(SwitchSpec {
-            default: true,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "inlineEdits".to_owned(),
-         title:       "Show edits in chat".to_owned(),
-         description: Some(
-            "Show earlier versions with the message. Clicking \"(edited)\" shows them either way"
-               .to_owned(),
-         ),
-         kind:        Kind::Switch(SwitchSpec {
-            default: true,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "ignoreBots".to_owned(),
-         title:       "Ignore bots".to_owned(),
-         description: Some("Skip messages sent by bots".to_owned()),
-         kind:        Kind::Switch(SwitchSpec {
-            default: true,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "ignoreSelf".to_owned(),
-         title:       "Ignore my messages".to_owned(),
-         description: Some("Skip edits and deletes of messages you sent".to_owned()),
-         kind:        Kind::Switch(SwitchSpec {
-            default: false,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "ignoreUsers".to_owned(),
-         title:       "Ignored users".to_owned(),
-         description: Some("User IDs separated by commas or spaces".to_owned()),
-         kind:        Kind::Text(String::new()),
-      },
-      Spec {
-         key:         "ignoreChannels".to_owned(),
-         title:       "Ignored channels".to_owned(),
-         description: Some("Channel IDs separated by commas or spaces".to_owned()),
-         kind:        Kind::Text(String::new()),
-      },
-      Spec {
-         key:         "ignoreGuilds".to_owned(),
-         title:       "Ignored servers".to_owned(),
-         description: Some("Server IDs separated by commas or spaces".to_owned()),
-         kind:        Kind::Text(String::new()),
-      },
-      Spec {
-         key:         "keepAcrossRestarts".to_owned(),
-         title:       "Keep history across restarts".to_owned(),
-         description: Some(
-            "Save deleted messages and edit history on this device. Turning it off erases what \
-             was saved"
-               .to_owned(),
-         ),
-         kind:        Kind::Switch(SwitchSpec {
-            default: false,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "blockSilent".to_owned(),
-         title:       "Block silent deletes".to_owned(),
-         description: Some(
-            "When someone hides a message by replacing it with a placeholder, keep the original \
-             and mark it silently deleted"
-               .to_owned(),
-         ),
-         kind:        Kind::Switch(SwitchSpec {
-            default: true,
-            holds:   None,
-         }),
-      },
-      Spec {
-         key:         "daysToKeep".to_owned(),
-         title:       "Days to keep saved history".to_owned(),
-         description: Some("0 keeps saved history until you clear it".to_owned()),
-         kind:        Kind::Number(30.0),
-      },
-      Spec {
-         key:         "clearSaved".to_owned(),
-         title:       "Clear saved history".to_owned(),
-         description: None,
-         kind:        Kind::Button(None),
-      },
-   ]);
+   let mut specs = Vec::from(Options::specs());
+   specs.push(button("clearSaved", "Clear saved history", None));
+   sunbird::plugin::settings::define(&specs);
+}
+
+/// A settings row that is pressed rather than saved, which the `Settings`
+/// derive cannot declare.
+fn button(key: &str, title: &str, description: Option<&str>) -> Spec {
+   Spec {
+      key:         key.to_owned(),
+      title:       title.to_owned(),
+      description: description.map(str::to_owned),
+      kind:        Kind::Button(None),
+   }
 }

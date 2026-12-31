@@ -118,7 +118,9 @@ pub(super) async fn init(options: &Options) -> Result<(), String> {
                Level::Warn,
                &format!("History import failed, original retained: {err}"),
             );
-            toast("Some saved history could not be imported. The original was kept.");
+            if options.toast_import_failed {
+               toast("Some saved history could not be imported. The original was kept.");
+            }
          }
       }
       database::execute("DELETE FROM history WHERE at < ?".into(), vec![number(
@@ -299,11 +301,14 @@ fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
       let entry = state.slot(id);
       if entry.message.is_some() {
          if entry.changes.is_empty() && entry.content != row.content && row.deleted_at.is_none() {
-            row.changes.push(Change {
-               text:    std::mem::take(&mut row.content),
-               removed: false,
-               at:      now(),
-            });
+            if options.keep_edits {
+               row.changes.push(Change {
+                  text:    std::mem::take(&mut row.content),
+                  removed: false,
+                  at:      now(),
+               });
+            }
+            // Saved even without a new version, to keep the row's text current.
             changed(id);
          }
          row.content = std::mem::take(&mut entry.content);
@@ -426,7 +431,9 @@ async fn drain() -> Result<(), String> {
 pub(super) async fn flush() {
    if let Err(err) = drain().await {
       write(Level::Warn, &format!("message history: {err}"));
-      toast("Could not update message history");
+      if Options::load().toast_save_failed {
+         toast("Could not update message history");
+      }
    }
    PENDING.with_borrow_mut(|p| p.running = false);
 }
