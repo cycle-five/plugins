@@ -19,9 +19,6 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
    deleted INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(account,id)
 ) WITHOUT ROWID";
 
-/// A write that changes nothing, to tell a database that takes no writes from a
-/// statement it refuses.
-const PROBE: &str = "DELETE FROM history WHERE 0";
 const RETRY_MS: u32 = 10_000;
 
 fn number(n: u64) -> Value {
@@ -40,8 +37,8 @@ fn statement(sql: &str, args: Vec<Value>) -> Statement {
    }
 }
 
-fn put(account: u64, id: u64, entry: &Entry, migrate: bool) -> Statement {
-   let conflict = if migrate { "IGNORE" } else { "REPLACE" };
+fn put(account: u64, id: u64, entry: &Entry, keep_saved: bool) -> Statement {
+   let conflict = if keep_saved { "IGNORE" } else { "REPLACE" };
    statement(
       &format!(
          "INSERT OR {conflict} INTO history(account,id,channel,at,deleted,entry) \
@@ -184,7 +181,12 @@ pub(super) fn request(id: u64) {
    }
 }
 
-fn collect(pending: &mut Pending) {
+/// Turns dirty ids into writes. A row may only be replaced once its saved form
+/// has been merged into memory (`checked`), or older versions would be lost.
+/// An unchecked id stays dirty for `drain` to read first. When `leaving` the
+/// account there is no later read, so it is inserted only if no row exists: a
+/// saved row wins over what memory has.
+fn collect(pending: &mut Pending, leaving: bool) {
    if pending.dirty.is_empty() {
       return;
    }
@@ -192,26 +194,31 @@ fn collect(pending: &mut Pending) {
    let oldest = cutoff(&options);
    STATE.with_borrow(|state| {
       let Some(account) = state.account else { return };
-      for id in pending.dirty.drain() {
-         if let Some(entry) = state.seen.get(&id).filter(|entry| {
+      pending.dirty.retain(|&id| {
+         let Some(entry) = state.seen.get(&id).filter(|entry| {
             has_history(entry)
                && last_at(entry) >= oldest
                && !excluded_entry(&options, entry, state.account)
-         }) {
-            pending.commands.push(put(account, id, entry, false));
-         } else {
+         }) else {
             pending.commands.push(statement(
                "DELETE FROM history WHERE account=? AND id=?",
                vec![key(account), key(id)],
             ));
+            return false;
+         };
+         let checked = state.checked.contains(&id);
+         if !checked && !leaving {
+            return true;
          }
-      }
+         pending.commands.push(put(account, id, entry, !checked));
+         false
+      });
    });
 }
 
 pub(super) fn switch_account() {
    PENDING.with_borrow_mut(|pending| {
-      collect(pending);
+      collect(pending, true);
       pending.reads.clear();
       pending.generation += 1;
    });
@@ -238,7 +245,7 @@ pub(super) fn clear_chat(channel: u64) {
    {
       queue(|pending| {
          pending.generation += 1;
-         collect(pending);
+         collect(pending, false);
          pending.commands.push(statement(
             "DELETE FROM history WHERE account=? AND channel=?",
             vec![key(account), key(channel)],
@@ -395,37 +402,43 @@ async fn write_one(statement: &Statement) -> Result<(), String> {
       .map(drop)
 }
 
-/// Writes `batch` in order. A statement the database refuses is dropped, so it
-/// cannot hold up later ones. When the database takes no writes at all, the
-/// unwritten statements go back in front of anything queued meanwhile, so a
-/// later erase still runs after them, and this returns `Err`.
+/// Whether the database would refuse this statement however often it is tried.
+/// Only an oversized value is known to be like that. Anything else, such as a
+/// lock, a full disk or the host's time limit, is assumed to pass, because
+/// dropping a write that could have succeeded loses history or skips an erase.
+fn refused(error: &str) -> bool {
+   error.contains("too big")
+}
+
+/// Writes `batch` in order. A statement that can never succeed is dropped, so
+/// it cannot hold up later ones. On any other failure the unwritten statements
+/// go back in front of anything queued meanwhile, so a later erase still runs
+/// after them, and this returns `Err`.
 async fn commit(batch: Vec<Statement>) -> Result<(), String> {
    if database::transaction(batch.clone()).await.is_ok() {
       return Ok(());
    }
    let mut rest = batch.into_iter();
-   let mut refused = 0;
+   let mut dropped = 0;
    let mut result = Ok(());
    while let Some(next) = rest.next() {
-      if write_one(&next).await.is_ok() {
+      let Err(err) = write_one(&next).await else {
+         continue;
+      };
+      if refused(&err) {
+         dropped += 1;
          continue;
       }
-      if let Err(err) = write_one(&statement(PROBE, vec![])).await {
-         PENDING.with_borrow_mut(|p| {
-            p.commands.splice(..0, iter::once(next).chain(rest));
-         });
-         result = Err(err);
-         break;
-      }
-      // The lock that failed it may have lifted just before the probe.
-      if write_one(&next).await.is_err() {
-         refused += 1;
-      }
+      PENDING.with_borrow_mut(|p| {
+         p.commands.splice(..0, iter::once(next).chain(rest));
+      });
+      result = Err(err);
+      break;
    }
-   if refused > 0 {
+   if dropped > 0 {
       write(
          Level::Warn,
-         &format!("message history: the database refused {refused} writes"),
+         &format!("message history: the database refused {dropped} writes"),
       );
    }
    result
@@ -454,7 +467,7 @@ async fn drain() -> Result<(), String> {
          (p.generation, ids)
       });
       if ids.is_empty() {
-         PENDING.with_borrow_mut(collect);
+         PENDING.with_borrow_mut(|p| collect(p, false));
          if PENDING.with_borrow(|p| p.commands.is_empty()) {
             break;
          }
