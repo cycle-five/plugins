@@ -86,8 +86,10 @@ impl std::fmt::Display for Problem {
 ///   colon, so the one in `5"` is text. An unclosed quote runs to the end.
 ///   Curly quotes `“` `”` count as `"`. Single quotes are text.
 /// - `from:`, `in:` and `mentions:` drop one leading `@` or `#`, so
-///   `in:#general` is `in:general`. In quotes it stays: `from:"@ada"` looks for
-///   a name containing `@ada`.
+///   `in:#general` is `in:general`, and `in:#"off topic"` is `in:"off topic"`.
+///   Inside quotes it stays: `from:"@ada"` looks for a name containing `@ada`.
+/// - Text right after a closing quote starts a new term, with or without a
+///   space between them.
 /// - Anything else is a word as typed, such as `note:this`, a web address, or a
 ///   quoted `"from:ada"`.
 /// - `mentions:"me"` is someone whose name contains "me", and likewise for
@@ -98,7 +100,9 @@ impl std::fmt::Display for Problem {
 ///
 /// `asker` is who "me" and "my roles" are. `offset` gives the local time zone
 /// as seconds east of UTC in effect at a time, which is in milliseconds since
-/// 1970 UTC. It decides where days begin and end. For UTC itself pass `|_| 0`.
+/// 1970 UTC. It decides where days begin and end, and is assumed to change at
+/// most once in about two days, as real time zones do. For UTC itself pass
+/// `|_| 0`.
 #[must_use]
 pub fn parse(
    text: &str,
@@ -115,6 +119,17 @@ pub fn parse(
       let (term, after_name) = match split_term(rest) {
          Some((term, after_colon)) => (Some(term), after_colon),
          None => (None, rest),
+      };
+      // `from:@"Ada L"` is `from:"Ada L"`: the sign goes with the quotes, as it
+      // does without them.
+      let after_name = match term {
+         Some(Term::From | Term::In | Term::Mentions) => {
+            after_name
+               .strip_prefix(['@', '#'])
+               .filter(|quote| quote.starts_with(QUOTES))
+               .unwrap_or(after_name)
+         },
+         _ => after_name,
       };
       let (value, quoted, after_value) = split_value(after_name);
       rest = after_value.trim_start();
@@ -245,12 +260,14 @@ fn split_term(text: &str) -> Option<(Term, &str)> {
    })
 }
 
+/// What opens and closes a quote. Phones type curly ones, and do not always
+/// pair them up properly.
+const QUOTES: [char; 3] = ['"', '“', '”'];
+
 /// Splits one value off the start of `text`: what is between quotes, or else
 /// everything up to the next space. Returns the value, whether it was quoted,
 /// and what follows it.
 fn split_value(text: &str) -> (&str, bool, &str) {
-   // Phones type curly quotes, and do not always pair them up properly.
-   const QUOTES: [char; 3] = ['"', '“', '”'];
    match text.strip_prefix(QUOTES) {
       Some(inside) => {
          let (value, rest) = inside.split_once(QUOTES).unwrap_or((inside, ""));
@@ -947,6 +964,30 @@ mod tests {
    }
 
    #[test]
+   fn before_during_and_after_a_day_leave_no_gap_and_no_overlap() {
+      const MAR_8: u64 = 1_772_928_000_000;
+      const SEP_6: u64 = 1_788_652_800_000;
+      const NOV_1: u64 = 1_793_491_200_000;
+      // Clocks forward and back, at night and over midnight.
+      for (date, offset) in [
+         ("2026-03-08", zone(-5, MAR_8 + 7 * HOUR, -4)),
+         ("2026-11-01", zone(-4, NOV_1 + 6 * HOUR, -5)),
+         ("2026-09-06", zone(-4, SEP_6 + 4 * HOUR, -3)),
+         ("2026-09-05", zone(-4, SEP_6 + 4 * HOUR, -3)),
+         ("2026-11-01", zone(-4, NOV_1 + 5 * HOUR, -5)),
+         ("2026-10-31", zone(-4, NOV_1 + 5 * HOUR, -5)),
+      ] {
+         let sent = |term: &str| parse(&format!("{term}:{date}"), None, &offset).0.sent[0].clone();
+         let (before, during, after) = (sent("before"), sent("during"), sent("after"));
+
+         assert_eq!(before.start, 0, "{date}");
+         assert_eq!(before.end, during.start, "{date}");
+         assert_eq!(during.end, after.start, "{date}");
+         assert_eq!(after.end, u64::MAX, "{date}");
+      }
+   }
+
+   #[test]
    fn a_day_whose_midnight_is_skipped_starts_when_the_clocks_jump() {
       // Chile: 00:00 becomes 01:00.
       const SEP_6: u64 = 1_788_652_800_000;
@@ -1048,6 +1089,26 @@ mod tests {
       assert_eq!(params(r#"mentions:"@me""#).mentions, [Mention::User(
          Name::Text("@me".to_owned())
       )]);
+   }
+
+   #[test]
+   fn a_sign_before_a_quote_is_skipped() {
+      for term in ["from:", "in:", "mentions:"] {
+         for sign in ["@", "#"] {
+            for value in [r#""Ada L""#, "“off topic”", r#""me""#, r#""@ada""#, r#""""#] {
+               assert_eq!(
+                  params(&format!("{term}{sign}{value} x")),
+                  params(&format!("{term}{value} x")),
+                  "{term}{sign}{value}"
+               );
+            }
+         }
+      }
+      // Only one sign, and only for these terms.
+      assert_eq!(params(r#"from:@@"a b""#).from, [Name::Text(
+         r#"@"a"#.to_owned()
+      )]);
+      assert_eq!(params(r#"#"a b""#).words, [r##"#"a"##, r#"b""#]);
    }
 
    #[test]
