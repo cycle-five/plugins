@@ -1,6 +1,8 @@
+mod dates;
 /// Plain text for hosts that cannot draw Discord markup themselves.
 mod markup;
 mod history;
+mod text;
 
 use std::{
    cell::{
@@ -103,6 +105,20 @@ use sunbird_sdk::{
    Decoration,
    Event,
    MenuRow,
+};
+
+use crate::{
+   dates::{
+      DAY,
+      civil,
+      whole_days,
+   },
+   text::{
+      after,
+      blank,
+      escape,
+      listed,
+   },
 };
 
 #[derive(sunbird_sdk::Settings)]
@@ -262,7 +278,6 @@ const LIMIT: usize = 8192;
 const CHANGES_LIMIT: usize = 50;
 const RESTORE_DELAY_MS: u32 = 300;
 const SAVED: &str = "history:";
-const DAY: u64 = 86_400_000;
 
 #[derive(Clone, Debug, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct AttachmentData {
@@ -450,14 +465,6 @@ impl State {
    }
 }
 
-fn excluded_id(list: &str, id: Option<u64>) -> bool {
-   id.is_some_and(|id| {
-      let id = id.to_string();
-      list.split(|c: char| c == ',' || c.is_ascii_whitespace())
-         .any(|value| value == id)
-   })
-}
-
 fn desktop() -> bool {
    matches!(
       running_on(),
@@ -473,9 +480,9 @@ fn excluded(
    bot: Option<bool>,
 ) -> bool {
    (options.ignore_bots && bot == Some(true))
-      || excluded_id(&options.ignore_users, author)
-      || excluded_id(&options.ignore_channels, channel)
-      || excluded_id(&options.ignore_guilds, guild)
+      || listed(&options.ignore_users, author)
+      || listed(&options.ignore_channels, channel)
+      || listed(&options.ignore_guilds, guild)
 }
 
 /// Whether the ignore settings hide a kept entry, checked each time one is
@@ -648,11 +655,7 @@ fn message_nonce(message: &Message) -> Option<u64> {
 /// formatting, sent silently.
 fn placeholder(message: &Message) -> bool {
    message.flags().contains(MessageFlags::SUPPRESS_NOTIFICATIONS)
-      && message.content().is_some_and(|content| {
-         content
-            .chars()
-            .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '`'))
-      })
+      && message.content().is_some_and(|content| blank(&content))
 }
 
 fn snowflake_at(id: u64) -> Option<u64> {
@@ -719,16 +722,7 @@ fn mark_silent(id: u64, channel: Option<u64>) -> bool {
 }
 
 fn cutoff(options: &Options) -> u64 {
-   let days = if options.days_to_keep.is_finite() {
-      options.days_to_keep.max(0.0).floor() as u64
-   } else {
-      30
-   };
-   if days > 0 {
-      now().saturating_sub(days.saturating_mul(DAY))
-   } else {
-      0
-   }
+   dates::cutoff(now(), whole_days(options.days_to_keep))
 }
 
 fn bind(id: Option<u64>) {
@@ -775,16 +769,7 @@ fn when(at: u64) -> String {
       0 => format!("Today at {time}"),
       1 => format!("Yesterday at {time}"),
       _ => {
-         // Days since 1970 to a civil date, after Howard Hinnant's
-         // `civil_from_days`.
-         let z = days(at) + 719_468;
-         let (era, doe) = (z / 146_097, z % 146_097);
-         let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-         let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-         let mp = (5 * doy + 2) / 153;
-         let day = doy - (153 * mp + 2) / 5 + 1;
-         let month = if mp < 10 { mp + 3 } else { mp - 9 };
-         let year = yoe + era * 400 + u64::from(month <= 2);
+         let (year, month, day) = civil(days(at));
          format!("{month:02}/{day:02}/{year} {time}")
       },
    }
@@ -909,30 +894,6 @@ fn pick_version(at: &str) {
       // The tabs draw the pick themselves.
       dialog.shown = shown;
    });
-}
-
-/// `text` with Discord's markdown and token characters escaped, for names
-/// shown as they are.
-fn escape(text: &str) -> String {
-   let mut out = String::with_capacity(text.len());
-   for c in text.chars() {
-      if "\\*_~|`<>[]#-:@".contains(c) {
-         out.push('\\');
-      }
-      out.push(c);
-   }
-   out
-}
-
-/// `text` then `note`, on a line of its own after a heading, subtext or code
-/// block, which would otherwise draw it in their style.
-fn after(text: &str, note: &str) -> String {
-   let last = text.lines().last().unwrap_or_default().trim();
-   if last.starts_with('#') || last.starts_with("-# ") || last.ends_with("```") {
-      format!("{text}\n{note}")
-   } else {
-      format!("{text} · {note}")
-   }
 }
 
 /// The edit history as Discord markup, each version with when it changed in
