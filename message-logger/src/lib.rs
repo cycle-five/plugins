@@ -8,7 +8,9 @@
 //! - `history`: the database and the single queue that writes to it
 //! - `archive`: writes saved rows to Sunbird's exports folder
 //! - `viewer`: the message log dialog
-//! - `dates`, `text`, `markup`: pure helpers, also compiled by the host tests
+//! - `find`: saved messages as the `message-search` library matches them
+//! - `dates`, `text`, `markup`, `searchable`: pure helpers, also compiled by
+//!   the host tests
 //!
 //! # How a message gets from the gateway to a file
 //!
@@ -34,8 +36,10 @@
 
 mod archive;
 mod dates;
+mod find;
 mod history;
 mod markup;
+mod searchable;
 mod text;
 mod viewer;
 
@@ -48,6 +52,8 @@ use std::{
       HashMap,
       HashSet,
    },
+   iter,
+   rc::Rc,
 };
 
 use sunbird::plugin::{

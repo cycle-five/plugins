@@ -59,7 +59,8 @@ pub enum Is {
    Deleted,
    /// It was edited.
    Edited,
-   /// It was sent silently, without notifying anyone (`@silent`).
+   /// It was silently deleted: hidden by a way of deleting that is meant to go
+   /// unnoticed. Such a message is [`Is::Deleted`] as well.
    Silent,
 }
 

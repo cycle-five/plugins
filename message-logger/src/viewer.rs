@@ -3,6 +3,7 @@
 //! Each label and each message text is drawn as a node of its own, so markdown
 //! in a message cannot reach the lines around it.
 
+use message_search::Params;
 use sunbird::plugin::ui::{
    Button,
    ButtonStyle,
@@ -11,7 +12,11 @@ use sunbird::plugin::ui::{
    TextStyle,
 };
 
-use super::*;
+use super::{
+   find,
+   searchable,
+   *,
+};
 
 /// Messages added to the log at a time.
 const SHOWN: usize = 25;
@@ -40,12 +45,32 @@ thread_local! {
    static VIEWER: RefCell<Option<Viewer>> = const { RefCell::new(None) };
    /// Counts closes, so a read can tell that its dialog is no longer wanted.
    static CLOSES: Flag<u64> = const { Flag::new(0) };
+   /// Channel names, once a search of this dialog has needed them.
+   static CHANNELS: RefCell<Option<Rc<HashMap<u64, String>>>> = const { RefCell::new(None) };
 }
 
 /// Closes the log, and drops whatever is still being read for it.
 pub(super) fn close() {
    CLOSES.set(CLOSES.get().wrapping_add(1));
    VIEWER.take();
+   CHANNELS.take();
+}
+
+/// The channel names matching `params` takes, read from Discord's cache the
+/// first time this dialog needs them.
+async fn channels(params: &Params) -> Rc<HashMap<u64, String>> {
+   if !find::names_channels(params) {
+      return Rc::default();
+   }
+   if let Some(names) = CHANNELS.with_borrow(Clone::clone) {
+      return names;
+   }
+   let closes = CLOSES.get();
+   let names = Rc::new(find::channel_names().await);
+   if CLOSES.get() == closes {
+      CHANNELS.set(Some(Rc::clone(&names)));
+   }
+   names
 }
 
 /// Whether an item for `entry` would hold only its labels, as for a delete of a
@@ -57,16 +82,22 @@ fn bare(entry: &Entry) -> bool {
       && entry.changes.is_empty()
 }
 
-/// Up to [`SHOWN`] entries to show from `before` on, and where the next page
-/// starts if any are left. Unreadable, ignored and bare entries are passed
-/// over. Stops early, with a result nothing uses, once the dialog is closed.
-async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), String> {
+/// Up to [`SHOWN`] entries matching `params` to show from `before` on, and
+/// where the next page starts if any are left. Unreadable, ignored and bare
+/// entries are passed over. Stops early, with a result nothing uses, once the
+/// dialog is closed.
+async fn load(
+   mut before: Option<Key>,
+   params: &Params,
+) -> Result<(Vec<Entry>, Option<Key>), String> {
    let closes = CLOSES.get();
+   let channels = channels(params).await;
+   let mut narrow = searchable::narrowing(params, &channels);
    let mut found = Vec::new();
    // One more than is shown, to know whether anything is left.
    let mut size = SHOWN + 1;
    loop {
-      let rows = history::page(before, size).await?;
+      let rows = history::page(before, size, &mut narrow).await?;
       if rows.is_empty() || CLOSES.get() != closes {
          return Ok((found, None));
       }
@@ -79,10 +110,13 @@ async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), Stri
             && !bare(&entry)
             && !excluded_entry(&options, &entry, account)
          {
-            if found.len() == SHOWN {
-               return Ok((found, before));
+            let row = find::Found::new(at, id, entry, &channels);
+            if params.matches(&row.message()) {
+               if found.len() == SHOWN {
+                  return Ok((found, before));
+               }
+               found.push(row.entry);
             }
-            found.push(entry);
          }
          before = Some((at, id));
       }
@@ -95,9 +129,9 @@ async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), Stri
 
 /// Reads a page for the dialog. `None` if it was closed or replaced meanwhile,
 /// an account switch included, or the read failed, which is reported.
-async fn read_page(before: Option<Key>) -> Option<(Vec<Entry>, Option<Key>)> {
+async fn read_page(before: Option<Key>, params: &Params) -> Option<(Vec<Entry>, Option<Key>)> {
    let closes = CLOSES.get();
-   let loaded = load(before).await;
+   let loaded = load(before, params).await;
    // A switch nothing has drawn yet closes the dialog here.
    read_account();
    if CLOSES.get() != closes {
@@ -115,7 +149,7 @@ async fn read_page(before: Option<Key>) -> Option<(Vec<Entry>, Option<Key>)> {
 pub(super) async fn open() {
    read_account();
    close();
-   let Some((entries, next)) = read_page(None).await else {
+   let Some((entries, next)) = read_page(None, &Params::default()).await else {
       return;
    };
    match show(&entries, next) {
@@ -142,7 +176,7 @@ pub(super) async fn more() {
       return;
    };
    let closes = CLOSES.get();
-   let page = read_page(Some(before)).await;
+   let page = read_page(Some(before), &Params::default()).await;
    // The dialog open now, if any, is not the one this call was for.
    if CLOSES.get() != closes {
       return;

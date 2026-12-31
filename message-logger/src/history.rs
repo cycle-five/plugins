@@ -6,8 +6,6 @@
 //! keep their order, a failed one can be retried, and an export or archive sees
 //! all changes made before it. A caller with a change only marks it.
 
-use std::iter;
-
 use sunbird::plugin::{
    database::{
       self,
@@ -17,7 +15,10 @@ use sunbird::plugin::{
    json,
 };
 
-use super::*;
+use super::{
+   searchable::Condition,
+   *,
+};
 
 /// `at` is [`last_at`], what rows expire by. IDs are text from [`key`].
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
@@ -330,20 +331,34 @@ pub(super) fn enabled(on: bool) {
    }
 }
 
-/// Rows older than a given `(at, id)`, newest first. `+account` has the
-/// walk follow the age index instead of sorting all of an account's entries.
-const OLDER: &str = "SELECT at,id,entry FROM history WHERE +account=? AND (at,id) < (?,?)
-   ORDER BY at DESC, id DESC LIMIT ?";
+/// A query for rows older than a given `(at, id)`, newest first, keeping those
+/// that meet `narrow`. `+account` has the walk follow the age index instead of
+/// sorting all of an account's entries.
+fn older(narrow: &[Condition]) -> String {
+   let narrow = narrow
+      .iter()
+      .map(|condition| format!(" AND {}", condition.sql))
+      .collect::<String>();
+   format!(
+      "SELECT at,id,entry FROM history WHERE +account=? AND (at,id) < (?,?){narrow}
+       ORDER BY at DESC, id DESC LIMIT ?"
+   )
+}
 
 /// Up to `limit` of the signed-in account's messages with history that are
 /// older than `before`, an `(at, id)` key, as `(at, id, entry)` newest first.
 /// While history is not saved this is what is in memory. A saved entry that
 /// does not parse is `None`. Empty once nothing older is left.
 ///
+/// `narrow` lets the database pass over rows the caller would drop anyway, so
+/// what comes back may still hold some. History in memory ignores it. It is
+/// emptied if the database cannot manage it.
+///
 /// Fails if history is cleared or the account switched during the read.
 pub(super) async fn page(
    before: Option<(u64, u64)>,
    limit: usize,
+   narrow: &mut Vec<Condition>,
 ) -> Result<Vec<(u64, u64, Option<Entry>)>, String> {
    let before = before.unwrap_or((u64::MAX, u64::MAX));
    if !ENABLED.get() {
@@ -367,12 +382,23 @@ pub(super) async fn page(
       return Ok(Vec::new());
    };
    let generation = PENDING.with_borrow(|p| p.generation);
-   let mut limit = u64::try_from(limit).unwrap_or(u64::MAX);
-   // Large entries can pass the host's limit on one result.
+   let asked = u64::try_from(limit).unwrap_or(u64::MAX);
+   let mut limit = asked;
+   // Large entries can pass the host's limit on one result, and a narrowed
+   // query that reads far to fill its page can pass the time limit.
    let found = loop {
-      let args = vec![key(account), number(before.0), key(before.1), number(limit)];
-      match database::query(OLDER.into(), args).await {
+      let mut args = vec![key(account), number(before.0), key(before.1)];
+      let narrowed = narrow.iter().flat_map(|condition| &condition.args);
+      args.extend(narrowed.map(|arg| Value::Text(arg.clone())));
+      args.push(number(limit));
+      match database::query(older(narrow), args).await {
          Err(_) if limit > 1 => limit /= 2,
+         // However small the page, a search that matches little reads the whole
+         // log. Without narrowing, every row read counts toward the page.
+         Err(_) if !narrow.is_empty() => {
+            narrow.clear();
+            limit = asked;
+         },
          other => break other?,
       }
    };
