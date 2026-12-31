@@ -1686,9 +1686,8 @@ impl Plugin for MessageLogger {
             // With `keepEdits` off an edit adds no version, yet a saved row
             // must still get the new text, or a later edit would record a
             // version the message had long replaced.
-            let stale = old
-               .as_ref()
-               .is_some_and(|entry| has_history(entry) && entry.content != content);
+            let differs = old.as_ref().is_some_and(|entry| entry.content != content);
+            let stale = differs && old.as_ref().is_some_and(has_history);
             if changes.len() > CHANGES_LIMIT {
                changes.drain(..changes.len() - CHANGES_LIMIT);
             }
@@ -1720,11 +1719,12 @@ impl Plugin for MessageLogger {
             if changed {
                learn_dm(Some(channel), message.guild());
                history::changed(id);
-            } else if old.is_none() {
-               // The preceding version may only exist on disk after a restart.
-               history::request(id);
             } else if stale {
                history::changed(id);
+            } else if old.is_none() || differs {
+               // The preceding version may only exist on disk after a restart,
+               // and its saved text is out of date once this edit lands.
+               history::request(id);
             }
             Verdict::Keep
          },
