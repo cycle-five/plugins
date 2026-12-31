@@ -231,11 +231,12 @@ pub(super) fn request(id: u64) {
    }
 }
 
-/// Turns dirty ids into writes. A row may only be replaced once its saved form
-/// has been merged into memory (`checked`), or older versions would be lost.
-/// An unchecked id stays dirty for `drain` to read first. When `leaving` the
-/// account there is no later read, so it is inserted only if no row exists: a
-/// saved row wins over what memory has.
+/// Turns dirty ids into writes. A row may only be replaced or deleted once its
+/// saved form has been merged into memory (`checked`), or older versions would
+/// be lost. An unchecked id stays dirty for `drain` to read first. When
+/// `leaving` the account there is no later read, so history in memory is
+/// inserted only if no row exists, and nothing is deleted: a saved row wins
+/// over what memory has.
 fn collect(pending: &mut Pending, leaving: bool) {
    if pending.dirty.is_empty() {
       return;
@@ -244,22 +245,22 @@ fn collect(pending: &mut Pending, leaving: bool) {
    STATE.with_borrow(|state| {
       let Some(account) = state.account else { return };
       pending.dirty.retain(|&id| {
-         let Some(entry) = state
-            .seen
-            .get(&id)
-            .filter(|entry| has_history(entry) && !excluded_entry(&options, entry, state.account))
-         else {
-            pending.commands.push(statement(
-               "DELETE FROM history WHERE account=? AND id=?",
-               vec![key(account), key(id)],
-            ));
-            return false;
-         };
          let checked = state.checked.contains(&id);
          if !checked && !leaving {
             return true;
          }
-         pending.commands.push(put(account, id, entry, !checked));
+         let kept = state
+            .seen
+            .get(&id)
+            .filter(|entry| has_history(entry) && !excluded_entry(&options, entry, state.account));
+         if let Some(entry) = kept {
+            pending.commands.push(put(account, id, entry, !checked));
+         } else if checked {
+            pending.commands.push(statement(
+               "DELETE FROM history WHERE account=? AND id=?",
+               vec![key(account), key(id)],
+            ));
+         }
          false
       });
    });

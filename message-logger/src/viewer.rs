@@ -16,6 +16,9 @@ use super::*;
 /// Messages added to the log at a time.
 const SHOWN: usize = 25;
 
+/// The most rows read at once while looking for ones to show.
+const MOST_READ: usize = 200;
+
 /// Where a page of the log starts: the `(at, id)` of the row before it.
 type Key = (u64, u64);
 
@@ -56,17 +59,20 @@ fn bare(entry: &Entry) -> bool {
 
 /// Up to [`SHOWN`] entries to show from `before` on, and where the next page
 /// starts if any are left. Unreadable, ignored and bare entries are passed
-/// over.
+/// over. Stops early, with a result nothing uses, once the dialog is closed.
 async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), String> {
+   let closes = CLOSES.get();
    let mut found = Vec::new();
+   // One more than is shown, to know whether anything is left.
+   let mut size = SHOWN + 1;
    loop {
-      // One more than is shown, to know whether anything is left.
-      let rows = history::page(before, SHOWN + 1).await?;
-      if rows.is_empty() {
+      let rows = history::page(before, size).await?;
+      if rows.is_empty() || CLOSES.get() != closes {
          return Ok((found, None));
       }
       let options = Options::load();
       let account = STATE.with_borrow(|state| state.account);
+      let held = found.len();
       for (at, id, entry) in rows {
          if let Some(entry) = entry
             && has_history(&entry)
@@ -79,6 +85,10 @@ async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), Stri
             found.push(entry);
          }
          before = Some((at, id));
+      }
+      // A long run of hidden rows is crossed in fewer reads.
+      if found.len() == held {
+         size = (size * 2).min(MOST_READ);
       }
    }
 }

@@ -566,8 +566,8 @@ struct IgnoredMeta {
 struct State {
    /// Messages by ID, at most [`LIMIT`].
    seen:    HashMap<u64, Entry>,
-   /// IDs whose saved row has been merged into `seen`, so it may be
-   /// overwritten.
+   /// IDs whose saved row has been merged into `seen`, or erased by the user,
+   /// so it may be overwritten or deleted.
    checked: HashSet<u64>,
    /// Messages the ignore settings skipped, by ID.
    ignored: HashMap<u64, IgnoredMeta>,
@@ -1474,13 +1474,15 @@ fn forget(id: u64) -> Forgotten {
       let Some(entry) = state.seen.get_mut(&id).filter(|entry| has_history(entry)) else {
          return Forgotten::Nothing;
       };
+      // From here memory is what counts, even if the saved row was never read:
+      // reading it later would bring back what was just cleared.
+      state.checked.insert(id);
       if entry.deleted_at.is_none() {
          entry.changes.clear();
          return Forgotten::Live;
       }
       let (channel, guild) = (entry.channel, entry.guild);
       state.seen.remove(&id);
-      state.checked.insert(id);
       Forgotten::Deleted { channel, guild }
    });
    match forgotten {
