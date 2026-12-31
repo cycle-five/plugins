@@ -24,8 +24,9 @@
 //! 3. While "Keep history across restarts" is on, an entry that gained history
 //!    is marked dirty, and `history::drain` writes it to the database. Messages
 //!    without history are never written.
-//! 4. Once old enough, rows are deleted, or with "Archive instead of deleting"
-//!    first written to a file by `archive::write` and only then deleted.
+//! 4. At start and hourly, `history::drain` deletes rows past the days to keep,
+//!    or with "Archive instead of deleting" has `archive::write` put them in a
+//!    file first and only then deletes them.
 //!
 //! On the way back, saved rows are read when a message is drawn, when a page of
 //! channel history arrives (which gets its deleted messages merged back in) and
@@ -397,7 +398,8 @@ const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 /// retry after a network failure is the one legitimate case, and 30 seconds
 /// keeps those while catching every target that is not seconds old.
 const NONCE_GRACE_MS: u64 = 30_000;
-/// The most messages held in memory, and the bound on the sets beside them.
+/// The most messages held in memory, and the bound on [`State`]'s other
+/// collections.
 const LIMIT: usize = 8192;
 /// The most earlier versions kept per message, dropping the oldest.
 const CHANGES_LIMIT: usize = 50;
@@ -1229,7 +1231,7 @@ async fn cached(id: u64, channel: Option<u64>) -> Option<Entry> {
 }
 
 /// What [`remember`] keeps of a message, from its JSON. None unless it is
-/// message `id` with an author.
+/// message `id` with a timestamp and an author.
 fn entry_from_json(id: u64, text: &str) -> Option<Entry> {
    let copy = sunbird::plugin::json::Value::parse(text)?;
    if copy.get("id")?.unsigned()? != id {

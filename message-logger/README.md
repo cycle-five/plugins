@@ -19,6 +19,8 @@ In chat:
 
 - Click Discord's "(edited)" mark for the edit history (desktop).
 - A message's menu has "Toggle Deleted Highlight" and "Clear Message History".
+- The toolbar over a hovered message has a "Clear history" button, which does the same as "Clear
+  Message History" (desktop).
 - A channel's or person's menu has "Clear Message Log". It appears only when the plugin has history
   from that chat loaded.
 
@@ -41,13 +43,15 @@ The plugin asks for the "Save files" permission (`files`), which exports and arc
 | Ignored servers | Empty | Server IDs, the same way |
 | Keep history across restarts | Off | Saves history on this device. Turning it off erases the saved history of every account |
 | Block silent deletes | On | Keeps the original of a silently deleted message |
-| Days to keep saved history | 30 | Saved history older than this is deleted or archived. 0 keeps it until you clear it |
-| Archive instead of deleting | Off | Writes old history to a file before removing it. Desktop only |
+| Archive instead of deleting | Off | Once saved history reaches twice the days to keep, moves everything past those days into a file. Turning it off deletes that history instead. Needs history kept across restarts. Desktop only |
+| Days to keep saved history | 30 | Saved history older than this is deleted or archived. 0 keeps it until you clear it. A change applies at the next start or hourly check |
 | Notify about silent deletes | On | A notice when a silent delete is blocked |
 | Notify when old history can't be imported | On | A notice when history from an earlier version of the plugin can't be imported |
-| Notify when history can't be saved | On | A notice when a write to saved history, or an archive, fails |
+| Notify when history can't be saved | On | A notice when changes to saved history, or an archive, can't be written |
 
-The results of a button press are always shown, whatever the notice switches say.
+"Export history" and "Open message logs" always report failures, whatever the notice switches say.
+"Clear saved history" shows nothing, and if the database cannot be written the erase waits in
+memory, with only the "can't be saved" notice.
 
 The ignore settings also hide what was already kept. They do not filter exports and archives.
 
@@ -55,13 +59,13 @@ Below the settings are three buttons:
 
 - **Open message logs**: deleted and edited messages, newest first, 25 at a time. It shows the
   signed-in account and follows the ignore settings. It reads the saved history, or what is in
-  memory while saving is off, and leaves out deletes of messages the plugin never saw.
+  memory while saving is off, and leaves out deletes of messages whose content it never got.
 - **Export history**: writes everything saved to a new folder and opens it. Desktop only.
 - **Clear saved history**: see [Clearing](#clearing).
 
 ## Where your messages are
 
-By default they are only in memory, and are gone when Discord quits. Memory holds 8192 messages.
+By default they are only in memory, and are gone when Discord quits or you switch accounts. Memory holds 8192 messages.
 When it is full, the oldest eighth is dropped, messages without history first.
 
 With "Keep history across restarts" on, messages that were deleted or edited are written to a
@@ -79,17 +83,20 @@ the location, and the plugin cannot change it.
 
 ## Archiving and export
 
-"Days to keep" (call it N) applies to saved history. Without archiving, saved rows older than N days
-are deleted.
+"Days to keep" (call it N) applies to saved history, and is checked on start and hourly. Without
+archiving, saved rows older than N days are deleted at the check, and can be seen until then.
 
 With "Archive instead of deleting" on, nothing happens until the oldest saved entry is older than
 2N days. Then everything older than N days is written to one file and deleted from the database.
 With N at 30, the first archive happens when something passes 60 days, takes everything past 30, and
-the next follows about 30 days later. This is checked on start, hourly, and when either setting
-changes. If the archive fails, nothing is deleted, and it is tried again a day later or after a
-restart.
+the next follows about 30 days later. If the archive fails, nothing is deleted, and it is tried
+again a day later or after a restart.
 
-Turning archiving off, or lowering N, applies at once, and rows past N days are deleted.
+A change to "Archive instead of deleting" or to "Days to keep" applies at the next start or hourly
+check, never as you type. The hourly check waits for the one after if either changed in the last
+five minutes. Turning archiving off means rows past N days are then deleted without being written
+anywhere. With archiving on, lowering N only moves the two thresholds: rows past the new N are
+archived, once the oldest is older than twice the new N.
 
 Each archive or export is a new folder, on Linux
 
@@ -137,6 +144,9 @@ An invented example:
 
 None of these removes archives or exports. Delete those folders yourself.
 
+Cleared rows are deleted from the database, but their bytes can stay in its files until SQLite
+reuses the space.
+
 ## Limits
 
 - Archives and exports are plain, unencrypted text. The plugin never removes them.
@@ -153,6 +163,8 @@ None of these removes archives or exports. Delete those folders yourself.
 - Deleted messages cannot be collapsed, and the red overlay is not drawn.
 - There is no "(edited)" click and no toolbar button. With "Show edits in chat" off, earlier
   versions are only in the log.
+- A message deleted before the plugin saw it, and not in Discord's cache, is removed as usual. The
+  same holds on desktop with "Ignore my messages" on.
 
 ## Tests
 
