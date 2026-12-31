@@ -84,8 +84,8 @@ than the 25th.
 
 ## Without an asker
 
-Pass `None` when nobody is signed in. `mentions:me` and `mentions:roles` are then problems and are
-left out, and everything else works.
+Pass `None` when nobody is signed in. `from:me`, `mentions:me` and `mentions:roles` are then
+problems and are left out, and everything else works.
 
 ```rust
 use message_search::{Problem, parse};

@@ -77,6 +77,7 @@ stop typing.
 | `dinner` | With the word in the text or an earlier version, also inside a longer word |
 | `"at eight"` | With the exact phrase |
 | `from:ada` | Whose author's username or display name contains it, or has that ID |
+| `from:me` | You sent |
 | `in:general` | In a channel whose name contains it, or has that ID |
 | `mentions:ada` | Mentioning someone whose username or display name contains it, or has that ID |
 | `mentions:me` | Mentioning you, including a reply that pinged you |
@@ -92,14 +93,16 @@ Case does not matter. Different terms must all match. The same term twice means 
 `from:ada from:bob` finds both, but every word and every date term must hold.
 
 - Put names with spaces in quotes: `from:"Ada L"`. Curly quotes work too.
+- A space after the colon is fine: `from: ada` is `from:ada`. A term with nothing after it, or with
+  another term after it, is ignored.
 - `@` or `#` before a name is dropped: `from:@ada` and `in:#general` work. Inside quotes it stays.
 - A pasted mention such as `<@100000000000000001>` or `<#300000000000000003>` stands for that ID,
   and `mentions:<@&500000000000000005>` for that role. After `from:`, `in:` or `mentions:`, a plain
   number is tried as an ID and as a name.
-- `mentions:"me"`, in quotes, means someone whose name contains "me".
+- `from:"me"` and `mentions:"me"`, in quotes, mean someone whose name contains "me".
 - An unknown term, such as `note:this`, is searched as text.
 - A known term with a value it cannot use, such as `before:friday`, is left out and a note under the
-  box says why. So is `mentions:me` or `mentions:roles` while no account is signed in.
+  box says why. So is `from:me`, `mentions:me` or `mentions:roles` while no account is signed in.
 - With nothing to show, the log says "No messages match". If your roles cannot be read, a search
   for them shows nothing and says so.
 

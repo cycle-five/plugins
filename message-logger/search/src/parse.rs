@@ -36,6 +36,8 @@ pub enum Problem {
    UnknownHas,
    /// `is:` was given something that cannot be searched for.
    UnknownIs,
+   /// `from:me` without an [`Asker`].
+   FromMeNeedsAsker,
    /// `mentions:me` without an [`Asker`].
    MeNeedsAsker,
    /// `mentions:roles` without an [`Asker`].
@@ -50,6 +52,7 @@ impl std::fmt::Display for Problem {
          Problem::BadDuring => "during: needs a date like 2026-12-25",
          Problem::UnknownHas => "has: can be link, embed, file, image, video, sound or sticker",
          Problem::UnknownIs => "is: can be deleted, edited or silent",
+         Problem::FromMeNeedsAsker => "from:me needs a signed-in account",
          Problem::MeNeedsAsker => "mentions:me needs a signed-in account",
          Problem::RolesNeedAsker => "mentions:roles needs a signed-in account",
       })
@@ -65,6 +68,7 @@ impl std::fmt::Display for Problem {
 /// | `dinner` | The word, anywhere in the text |
 /// | `"at eight"` | The exact phrase |
 /// | `from:ada` | An author whose username or display name contains it |
+/// | `from:me` | The asker's own messages |
 /// | `in:general` | A channel whose name contains it |
 /// | `mentions:ada` | A mention of someone by name |
 /// | `mentions:me`, `mentions:roles` | A mention of the asker, or of any of their roles |
@@ -80,8 +84,9 @@ impl std::fmt::Display for Problem {
 ///
 /// - Terms are separated by spaces. Term names and the fixed words after them
 ///   ignore case.
-/// - A value goes right after the colon, in quotes if it has spaces: `from:"Ada
-///   L"`. A term with no value yet is ignored.
+/// - A value goes after the colon, in quotes if it has spaces: `from:"Ada L"`.
+///   Spaces may come between, as in `from: ada`, unless what follows is another
+///   term. A term with no value yet is ignored.
 /// - Quotes start a phrase only at the start of a term or right after its
 ///   colon, so the one in `5"` is text. An unclosed quote runs to the end.
 ///   Curly quotes `“` `”` count as `"`. Single quotes are text.
@@ -92,8 +97,8 @@ impl std::fmt::Display for Problem {
 ///   space between them.
 /// - Anything else is a word as typed, such as `note:this`, a web address, or a
 ///   quoted `"from:ada"`.
-/// - `mentions:"me"` is someone whose name contains "me", and likewise for
-///   `roles`, `everyone` and `here`.
+/// - `from:"me"` and `mentions:"me"` are someone whose name contains "me", and
+///   likewise for `roles`, `everyone` and `here` after `mentions:`.
 /// - For `from:`, `in:` and `mentions:`, a number may be an ID or a name of
 ///   digits, so both are looked for. A pasted mention such as `<@1>` or `<#1>`
 ///   is only the ID, and `mentions:<@&1>` is a role.
@@ -119,6 +124,18 @@ pub fn parse(
       let (term, after_name) = match split_term(rest) {
          Some((term, after_colon)) => (Some(term), after_colon),
          None => (None, rest),
+      };
+      let after_name = match term {
+         Some(_) => {
+            let value = after_name.trim_start();
+            // Then this term has no value, and the next one stands by itself.
+            if split_term(value).is_some() {
+               rest = value;
+               continue;
+            }
+            value
+         },
+         None => after_name,
       };
       // `from:@"Ada L"` is `from:"Ada L"`: the sign goes with the quotes, as it
       // does without them.
@@ -153,8 +170,13 @@ pub fn parse(
             None
          },
          Some(Term::From) => {
-            params.from.extend(names(value));
-            None
+            match authors(value, quoted, asker) {
+               Ok(wanted) => {
+                  params.from.extend(wanted);
+                  None
+               },
+               Err(problem) => Some(problem),
+            }
          },
          Some(Term::In) => {
             params.channels.extend(names(value));
@@ -309,6 +331,15 @@ fn names(value: &str) -> Vec<Name> {
       Some(id) => vec![Name::Id(id), text],
       None => vec![text],
    }
+}
+
+fn authors(value: &str, quoted: bool, asker: Option<&Asker>) -> Result<Vec<Name>, Problem> {
+   // Quoting it asks for a person of that name instead.
+   if !quoted && value.eq_ignore_ascii_case("me") {
+      let asker = asker.ok_or(Problem::FromMeNeedsAsker)?;
+      return Ok(vec![Name::Id(asker.id)]);
+   }
+   Ok(names(value))
 }
 
 fn mentions(value: &str, quoted: bool, asker: Option<&Asker>) -> Result<Vec<Mention>, Problem> {
@@ -662,6 +693,10 @@ mod tests {
          r#"has:""#,
          r#""""#,
          r#"""#,
+         "from: ",
+         "has:   ",
+         "from: in: has:",
+         r#"from: """#,
       ] {
          assert_eq!(
             parse(text, None, utc),
@@ -672,11 +707,66 @@ mod tests {
    }
 
    #[test]
-   fn a_term_needs_its_value_right_after_the_colon() {
-      let params = params("from: ada");
-      assert!(params.from.is_empty());
-      assert_eq!(params.words, ["ada"]);
+   fn a_term_takes_the_next_token_after_spaces() {
+      for (spaced, joined) in [
+         ("from: ada", "from:ada"),
+         ("in:   general", "in:general"),
+         ("mentions: \t bob", "mentions:bob"),
+         ("mentions: me", "mentions:me"),
+         ("has: link", "has:link"),
+         ("is: deleted", "is:deleted"),
+         ("before: 2026-12-25", "before:2026-12-25"),
+         ("after: 2026-12-25", "after:2026-12-25"),
+         ("during: 2026-12-25", "during:2026-12-25"),
+         (r#"from: "Ada L""#, r#"from:"Ada L""#),
+         (r#"from: @"Ada L""#, r#"from:"Ada L""#),
+         ("from: @ada dinner", "from:ada dinner"),
+         ("from:\u{A0}ada", "from:ada"),
+      ] {
+         assert_eq!(params(spaced), params(joined), "{spaced:?}");
+      }
+      // Only the next token.
+      assert_eq!(params("from: ada l").words, ["l"]);
       assert_eq!(self::params("from :ada").words, ["from", ":ada"]);
+   }
+
+   #[test]
+   fn a_term_followed_by_another_term_has_no_value() {
+      for (text, joined) in [
+         ("from: in:general", "in:general"),
+         ("has: IS: deleted", "is:deleted"),
+         ("in: from: ada", "from:ada"),
+         ("from: before:x", "before:x"),
+      ] {
+         assert_eq!(
+            parse(text, None, utc),
+            parse(joined, None, utc),
+            "{text:?}"
+         );
+      }
+      // Quoted, it is text, and so can be a value.
+      assert_eq!(params(r#"from: "in:x""#).from, [Name::Text(
+         "in:x".to_owned()
+      )]);
+   }
+
+   #[test]
+   fn from_me_is_the_asker_alone() {
+      for text in ["from:me", "from:ME", "from:@me", "from: me"] {
+         assert_eq!(params(text).from, [Name::Id(111)], "{text}");
+      }
+      assert_eq!(found("from:me"), [1]);
+      assert_eq!(problems("from:me hi from:@me"), [
+         "from:me needs a signed-in account"
+      ]);
+      let (without, _) = parse("from:me hi", None, utc);
+      assert!(without.from.is_empty());
+      assert_eq!(without.words, ["hi"]);
+      // Quoted, it is a name.
+      for text in [r#"from:"me""#, r#"from:@"me""#] {
+         assert_eq!(params(text).from, [Name::Text("me".to_owned())], "{text}");
+      }
+      assert_eq!(found(r#"from:"me""#), []);
    }
 
    #[test]
