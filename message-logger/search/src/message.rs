@@ -78,8 +78,9 @@ pub struct Message<'a> {
    pub author:   Option<User<'a>>,
    /// Where it was sent, if known.
    pub channel:  Option<Channel<'a>>,
-   /// Its current text, then any earlier versions. Words are looked for in all
-   /// of them.
+   /// Any text that should count in a search: its content, earlier versions of
+   /// it, embed titles and so on, in any order. Words are looked for in all of
+   /// them.
    pub texts:    Vec<&'a str>,
    /// Who it mentions.
    pub mentions: Mentions<'a>,

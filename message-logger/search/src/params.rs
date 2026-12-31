@@ -59,8 +59,8 @@ pub struct Params {
    /// not.
    pub sent:     Vec<Range<u64>>,
    /// Words or phrases that must all appear, ignoring case. Each is found
-   /// anywhere in the current text or an earlier version, inside a longer word
-   /// too, and they need not all be in the same one.
+   /// anywhere in one of the message's [`texts`](Message::texts), inside a
+   /// longer word too, and they need not all be in the same one.
    pub words:    Vec<String>,
    /// Further parameters that must match as well, as added by [`Params::and`].
    pub also:     Vec<Params>,
@@ -126,8 +126,9 @@ impl Params {
    /// Each group lists alternatives. A matching message written as JSON
    /// contains at least one string from every group, ignoring the case of
    /// English letters. That holds for JSON holding the author, the mentioned
-   /// users and roles, and every version of the text, with English letters and
-   /// digits written as themselves. Channel names need not be in it.
+   /// users and roles, and everything in [`texts`](Message::texts), with
+   /// English letters and digits written as themselves. Channel names need not
+   /// be in it.
    ///
    /// Every string is a non-empty run of ASCII letters and digits, so it can be
    /// put into a search pattern without escaping, and no group is empty. No
@@ -440,13 +441,13 @@ mod tests {
    }
 
    #[test]
-   fn every_word_must_be_found_but_not_in_the_same_version() {
+   fn every_word_must_be_found_but_not_in_the_same_text() {
       let message = saying(&["dinner at nine", "dinner at eight"]);
 
       assert!(words(&["nine", "eight"]).matches(&message));
       assert!(words(&["at eight"]).matches(&message));
       assert!(!words(&["nine", "lunch"]).matches(&message));
-      // A phrase is not pieced together from two versions.
+      // A phrase is not pieced together from two texts.
       assert!(!words(&["nine dinner"]).matches(&message));
    }
 
