@@ -199,17 +199,9 @@ fn texts(entry: &Entry) -> impl Iterator<Item = &str> {
    iter::once(entry.content.as_str()).chain(earlier)
 }
 
-/// Who is searching.
-pub(super) struct Me {
-   pub(super) asker:       Asker,
-   /// False when the roles could not be read, so that "my roles" can be said to
-   /// be unknown instead of finding nothing.
-   pub(super) roles_known: bool,
-}
-
 /// The signed-in account, with its roles in every server Discord's cache has it
-/// in.
-pub(super) async fn asker() -> Option<Me> {
+/// in. They are not known if the cache cannot be read, or has it in no server.
+pub(super) async fn asker() -> Option<Asker> {
    let id = STATE.with_borrow(|state| state.account)?;
    // Member rows are keyed by server and user.
    let found = sql(
@@ -218,24 +210,24 @@ pub(super) async fn asker() -> Option<Me> {
    )
    .await
    .inspect_err(|err| write(Level::Warn, &format!("reading my roles: {err:?}")));
-   let roles_known = found.is_ok();
    let roles = found
+      .ok()
       .map(|found| found.rows)
-      .unwrap_or_default()
-      .iter()
-      .filter_map(|row| cell_text(row.first()))
-      // `["1","2"]` or `[1,2]`.
-      .flat_map(|list| {
-         list
-            .split(|c: char| !c.is_ascii_digit())
-            .filter_map(|role| role.parse().ok())
-            .collect::<Vec<u64>>()
-      })
-      .collect();
-   Some(Me {
-      asker: Asker { id, roles },
-      roles_known,
-   })
+      .filter(|rows| !rows.is_empty())
+      .map(|rows| {
+         rows
+            .iter()
+            .filter_map(|row| cell_text(row.first()))
+            // `["1","2"]` or `[1,2]`.
+            .flat_map(|list| {
+               list
+                  .split(|c: char| !c.is_ascii_digit())
+                  .filter_map(|role| role.parse().ok())
+                  .collect::<Vec<u64>>()
+            })
+            .collect()
+      });
+   Some(Asker { id, roles })
 }
 
 /// Whether matching `params` takes channel names.

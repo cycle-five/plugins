@@ -60,7 +60,7 @@ let posts = [
 
 // Typed text. The asker is who "me" and "my roles" are, and the last argument
 // gives the local time zone's seconds east of UTC at a time.
-let asker = Asker { id: 100, roles: vec![500] };
+let asker = Asker { id: 100, roles: Some(vec![500]) };
 let (params, problems) = parse("from:ada dinner", Some(&asker), |_| 0);
 assert!(problems.is_empty());
 let found: Vec<u64> = search(&posts, &params, |&post| read(post))
@@ -85,7 +85,9 @@ than the 25th.
 ## Without an asker
 
 Pass `None` when nobody is signed in. `from:me`, `mentions:me` and `mentions:roles` are then
-problems and are left out, and everything else works.
+problems and are left out, and everything else works. The asker's `roles` are `None`
+when you do not know them, which makes `mentions:roles` a problem in the same way. An empty list
+says they have none.
 
 ```rust
 use message_search::{Problem, parse};

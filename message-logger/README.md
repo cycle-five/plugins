@@ -103,8 +103,8 @@ Case does not matter. Different terms must all match. The same term twice means 
 - An unknown term, such as `note:this`, is searched as text.
 - A known term with a value it cannot use, such as `before:friday`, is left out and a note under the
   box says why. So is `from:me`, `mentions:me` or `mentions:roles` while no account is signed in.
-- With nothing to show, the log says "No messages match". If your roles cannot be read, a search
-  for them shows nothing and says so.
+- With nothing to show, the log says "No messages match". If your roles cannot be read, or
+  Discord's cache has you in no server, a search for them shows nothing and says so.
 
 Limits:
 

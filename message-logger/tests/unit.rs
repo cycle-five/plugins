@@ -272,12 +272,29 @@ mod narrowing {
    }
 
    #[test]
+   fn only_roles_ask_for_some_role_before_the_list() {
+      // Every `LIKE` is one more pass over a row, and most rows mention no role
+      // at all, so this goes first.
+      assert_eq!(plain(&roles(&[5, 6])), [
+         some_role(),
+         condition("(entry LIKE ? OR entry LIKE ?)", &["%5%", "%6%"]),
+      ]);
+      // In a clause joined to others too, as the menu's is, and only once.
+      assert_eq!(plain(&words(&["a"]).and(roles(&[5])).and(roles(&[6]))), [
+         some_role(),
+         condition("(entry LIKE ?)", &["%a%"]),
+         condition("(entry LIKE ?)", &["%5%"]),
+         condition("(entry LIKE ?)", &["%6%"]),
+      ]);
+   }
+
+   #[test]
    fn too_many_roles_to_list_ask_only_for_some_role() {
       let many: Vec<u64> = (1000..2000).collect();
       assert_eq!(plain(&roles(&many)), [some_role()]);
       assert_eq!(plain(&roles(&many).and(words(&["a"]))), [
-         condition("(entry LIKE ?)", &["%a%"]),
          some_role(),
+         condition("(entry LIKE ?)", &["%a%"]),
       ]);
       // A list that other values leave no room for counts too.
       let forty: Vec<u64> = (1000..1040).collect();
@@ -286,9 +303,8 @@ mod narrowing {
          words,
          ..roles(&forty)
       });
-      assert_eq!(found.last(), Some(&some_role()));
-      // Listed roles say more than the fixed pattern would.
-      assert_eq!(plain(&roles(&[5])), [condition("(entry LIKE ?)", &["%5%"])]);
+      assert_eq!(found.first(), Some(&some_role()));
+      assert_eq!(found.len(), 21);
       // A mention of anything else is as good.
       let or_everyone = Params {
          mentions: vec![Mention::Roles(many), Mention::Everyone],

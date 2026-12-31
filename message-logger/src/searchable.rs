@@ -25,7 +25,7 @@ const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 
 /// The most values the `LIKE` patterns and time ranges bind between them.
 /// Channel IDs have [`MOST_CHANNELS`] of their own, and the fixed pattern for
-/// too many roles is one value more. The host's SQLite takes 1024, but refuses
+/// roles is one value more. The host's SQLite takes 1024, but refuses
 /// an expression more than 100 deep, which a long chain of `AND` or `OR` is,
 /// and every `LIKE` is one more pass over each row.
 const MOST_VALUES: usize = 48;
@@ -61,7 +61,6 @@ pub fn narrowing(params: &Params, channels: &HashMap<u64, String>) -> Vec<Condit
          found.any_like(patterns(&group));
       }
    }
-   found.unlisted_roles(params);
    found.conditions
 }
 
@@ -114,6 +113,20 @@ impl Narrowing {
       if !params.mentions.is_empty() && params.mentions.iter().all(no_roles) {
          self.add("0".to_owned(), Vec::new());
       }
+      // A clause asking only for roles. The list of them comes later, each a
+      // `LIKE` that reads every row once more, which for someone in many
+      // servers passes the time limit. Most messages mention no role, so this
+      // goes first and spares them the list. It also stands in for a list too
+      // long to make.
+      let roles = |mention: &Mention| matches!(mention, Mention::Roles(_));
+      if params.mentions.iter().all(roles) && !params.mentions.iter().all(no_roles) {
+         // The list in the saved message, which is JSON inside the entry's
+         // JSON: after `[` comes the `\` of a string's quote, or a digit, but
+         // not the `]` of an empty list.
+         self.add("entry GLOB ?".to_owned(), vec![
+            r#"*mention_roles\":[[][\0-9]*"#.to_owned(),
+         ]);
+      }
       // A silent delete is a delete.
       if !params.is.is_empty()
          && params
@@ -143,40 +156,6 @@ impl Narrowing {
       }
       for also in &params.also {
          self.clause(also, channels);
-      }
-   }
-
-   /// "My roles" can be more than can be listed, in an account in many
-   /// servers. Where a clause asks for roles and its list was left out, this
-   /// asks for a message that mentions any role at all.
-   fn unlisted_roles(&mut self, params: &Params) {
-      let mut roles = Vec::new();
-      let only_roles = params.mentions.iter().all(|mention| {
-         match mention {
-            Mention::Roles(ids) => {
-               roles.extend(ids.iter().map(u64::to_string));
-               true
-            },
-            _ => false,
-         }
-      });
-      let listed = patterns(&roles);
-      if only_roles
-         && !roles.is_empty()
-         && !self
-            .conditions
-            .iter()
-            .any(|condition| condition.args == listed)
-      {
-         // The list in the saved message, which is JSON inside the entry's
-         // JSON: after `[` comes the `\` of a string's quote, or a digit, but
-         // not the `]` of an empty list.
-         self.add("entry GLOB ?".to_owned(), vec![
-            r#"*mention_roles\":[[][\0-9]*"#.to_owned(),
-         ]);
-      }
-      for also in &params.also {
-         self.unlisted_roles(also);
       }
    }
 

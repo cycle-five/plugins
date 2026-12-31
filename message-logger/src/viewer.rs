@@ -152,15 +152,15 @@ async fn channels(params: &Params) -> Result<Rc<HashMap<u64, String>>, String> {
    Ok(names)
 }
 
-/// The account with its roles, read once for the dialog. `None` if the roles
-/// could not be read, which is not remembered.
+/// The account with its roles, read once for the dialog. Roles that could not
+/// be read are not remembered. `None` without a signed-in account.
 async fn with_roles() -> Option<Asker> {
    if let Some(asker) = ASKER.with_borrow(Clone::clone) {
       return Some(asker);
    }
    let closes = CLOSES.get();
-   let asker = find::asker().await.filter(|me| me.roles_known)?.asker;
-   if CLOSES.get() == closes {
+   let asker = find::asker().await?;
+   if asker.roles.is_some() && CLOSES.get() == closes {
       ASKER.set(Some(asker.clone()));
    }
    Some(asker)
@@ -171,33 +171,23 @@ async fn with_roles() -> Option<Asker> {
 async fn question(text: &str, menu: Menu) -> (Option<Params>, Vec<String>) {
    let offset = |at| i64::from(local_offset(at).unwrap_or(0));
    let account = STATE.with_borrow(|state| state.account);
-   // Enough for "mentions:me", so roles are only looked up when needed.
-   let mut asker = account.map(|id| {
-      Asker {
-         id,
-         roles: Vec::new(),
-      }
-   });
-   let (mut typed, problems) = parse(text, asker.as_ref(), offset);
+   // Enough for "me", so roles are only looked up when asked for.
+   let mut asker = account.map(|id| Asker { id, roles: None });
+   let (mut typed, mut problems) = parse(text, asker.as_ref(), offset);
+   if asker.is_some() && (problems.contains(&Problem::RolesUnknown) || menu == Menu::Roles) {
+      asker = with_roles().await;
+      (typed, problems) = parse(text, asker.as_ref(), offset);
+   }
    let mut notes = problems.iter().map(ToString::to_string).collect::<Vec<_>>();
-   // "mentions:roles" read without roles; a pasted role always has one.
-   let typed_roles = typed
-      .mentions
-      .iter()
-      .any(|mention| matches!(mention, Mention::Roles(roles) if roles.is_empty()));
-   if asker.is_some() && (typed_roles || menu == Menu::Roles) {
-      let Some(known) = with_roles().await else {
-         notes.push("Your roles could not be read".to_owned());
-         return (None, notes);
-      };
-      (typed, _) = parse(text, Some(&known), offset);
-      asker = Some(known);
+   // Results that ignored the roles asked for would look like an answer.
+   if problems.contains(&Problem::RolesUnknown) {
+      return (None, notes);
    }
    let mention = match (menu, asker) {
       (Menu::Everything, _) => return (Some(typed), notes),
       (Menu::Everyone, _) => Ok(Mention::Everyone),
       (Menu::Me, Some(asker)) => Ok(Mention::User(Name::Id(asker.id))),
-      (Menu::Roles, Some(asker)) => Ok(Mention::Roles(asker.roles)),
+      (Menu::Roles, Some(asker)) => asker.roles.map(Mention::Roles).ok_or(Problem::RolesUnknown),
       (Menu::Me, None) => Err(Problem::MeNeedsAsker),
       (Menu::Roles, None) => Err(Problem::RolesNeedAsker),
    };

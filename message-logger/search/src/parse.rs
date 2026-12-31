@@ -15,9 +15,10 @@ use crate::{
 pub struct Asker {
    /// Their user ID.
    pub id:    u64,
-   /// The IDs of the roles they have. Pass every one that should count as "my
-   /// roles".
-   pub roles: Vec<u64>,
+   /// The IDs of the roles they have, or `None` if the caller does not know
+   /// them, which is not the same as having none. Pass every one that should
+   /// count as "my roles".
+   pub roles: Option<Vec<u64>>,
 }
 
 /// A search term that could not be used, and so was left out of the search.
@@ -42,6 +43,8 @@ pub enum Problem {
    MeNeedsAsker,
    /// `mentions:roles` without an [`Asker`].
    RolesNeedAsker,
+   /// `mentions:roles` with an [`Asker`] whose roles are not known.
+   RolesUnknown,
 }
 
 impl std::fmt::Display for Problem {
@@ -55,6 +58,7 @@ impl std::fmt::Display for Problem {
          Problem::FromMeNeedsAsker => "from:me needs a signed-in account",
          Problem::MeNeedsAsker => "mentions:me needs a signed-in account",
          Problem::RolesNeedAsker => "mentions:roles needs a signed-in account",
+         Problem::RolesUnknown => "Your roles could not be read",
       })
    }
 }
@@ -352,7 +356,8 @@ fn mentions(value: &str, quoted: bool, asker: Option<&Asker>) -> Result<Vec<Ment
          },
          "roles" => {
             let asker = asker.ok_or(Problem::RolesNeedAsker)?;
-            return Ok(vec![Mention::Roles(asker.roles.clone())]);
+            let roles = asker.roles.clone().ok_or(Problem::RolesUnknown)?;
+            return Ok(vec![Mention::Roles(roles)]);
          },
          "everyone" | "here" => return Ok(vec![Mention::Everyone]),
          _ => {},
@@ -599,7 +604,7 @@ mod tests {
    fn ada() -> Asker {
       Asker {
          id:    111,
-         roles: vec![5],
+         roles: Some(vec![5]),
       }
    }
 
@@ -738,11 +743,7 @@ mod tests {
          ("in: from: ada", "from:ada"),
          ("from: before:x", "before:x"),
       ] {
-         assert_eq!(
-            parse(text, None, utc),
-            parse(joined, None, utc),
-            "{text:?}"
-         );
+         assert_eq!(parse(text, None, utc), parse(joined, None, utc), "{text:?}");
       }
       // Quoted, it is text, and so can be a value.
       assert_eq!(params(r#"from: "in:x""#).from, [Name::Text(
@@ -866,9 +867,26 @@ mod tests {
    fn an_asker_with_no_roles_has_my_roles_and_they_match_nothing() {
       let asker = Asker {
          id:    111,
-         roles: vec![],
+         roles: Some(vec![]),
       };
       assert_eq!(found_by("mentions:roles", Some(&asker)), []);
+   }
+
+   #[test]
+   fn roles_that_are_not_known_are_a_problem_and_the_rest_is_searched() {
+      let asker = Asker {
+         id:    111,
+         roles: None,
+      };
+      let (params, problems) = parse("mentions:roles hi from:me", Some(&asker), utc);
+
+      assert_eq!(problems, [Problem::RolesUnknown]);
+      assert_eq!(problems[0].to_string(), "Your roles could not be read");
+      assert!(params.mentions.is_empty());
+      assert_eq!(params.words, ["hi"]);
+      assert_eq!(params.from, [Name::Id(111)]);
+      // Only asking for them needs them.
+      assert_eq!(parse("mentions:me", Some(&asker), utc).1, []);
    }
 
    #[test]
