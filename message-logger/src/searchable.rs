@@ -161,22 +161,31 @@ impl Narrowing {
 
    /// Something every message carrying one of `has` has in its entry.
    fn has(&mut self, has: &[Has]) {
+      // An embed's type, as `embedded` reads it. The quotes are escaped, the
+      // saved message being JSON inside the entry's JSON.
+      const IMAGE: &str = r#"%\"type\":\"image\"%"#;
+      const VIDEO: &str = r#"%\"type\":\"video\"%"#;
+      const GIFV: &str = r#"%\"type\":\"gifv\"%"#;
       let mut patterns = Vec::new();
       for has in has {
-         let pattern = match has {
-            Has::Link => "%http%",
+         let kinds: &[&str] = match has {
+            Has::Link => &["%http%"],
             // Each attached file has a name.
-            Has::File | Has::Image | Has::Video | Has::Sound => "%filename%",
-            Has::Sticker => "%sticker_items%",
+            Has::File | Has::Sound => &["%filename%"],
+            Has::Image => &["%filename%", IMAGE, GIFV],
+            Has::Video => &["%filename%", VIDEO, GIFV],
+            Has::Sticker => &["%sticker_items%"],
             // Every saved message lists its embeds, even when it has none.
             Has::Embed => return,
             // A kind added to the library since. Nothing is known about where
             // it shows in an entry, so none may be skipped.
             _ => return,
-         }
-         .to_owned();
-         if !patterns.contains(&pattern) {
-            patterns.push(pattern);
+         };
+         for &kind in kinds {
+            let pattern = kind.to_owned();
+            if !patterns.contains(&pattern) {
+               patterns.push(pattern);
+            }
          }
       }
       self.any_like(patterns);
@@ -260,6 +269,17 @@ fn first_id(ms: u64) -> Option<u64> {
 pub fn has_link(text: &str) -> bool {
    let text = text.to_ascii_lowercase();
    text.contains("http://") || text.contains("https://")
+}
+
+/// What an embed of this type shows, for a picture or video posted as a link.
+/// Discord draws those as it does attached ones, and its search counts them.
+pub fn embedded(kind: &str) -> &'static [Has] {
+   match kind {
+      "image" => &[Has::Image],
+      "video" => &[Has::Video],
+      "gifv" => &[Has::Image, Has::Video],
+      _ => &[],
+   }
 }
 
 /// What an attached file is besides a file, going by its content type, or by

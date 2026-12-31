@@ -17,6 +17,7 @@ use sunbird::plugin::json;
 
 use super::{
    searchable::{
+      embedded,
       has_link,
       media,
    },
@@ -130,8 +131,12 @@ impl Found {
       if texts(&entry).any(has_link) {
          has.push(Has::Link);
       }
-      if !list("embeds").is_empty() {
+      let embeds = list("embeds");
+      if !embeds.is_empty() {
          has.push(Has::Embed);
+      }
+      for kind in embeds.iter().filter_map(|embed| embed.get("type")?.text()) {
+         has.extend_from_slice(embedded(&kind));
       }
       if !list("sticker_items").is_empty() {
          has.push(Has::Sticker);

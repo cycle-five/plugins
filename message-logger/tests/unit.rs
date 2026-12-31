@@ -26,6 +26,7 @@ mod narrowing {
    use crate::searchable::{
       Condition,
       Retry,
+      embedded,
       has_link,
       media,
       narrowing,
@@ -121,14 +122,49 @@ mod narrowing {
          &["%sticker_items%"]
       )]);
       // Every kind of file has a name.
-      assert_eq!(
-         plain(&has(&[Has::Image, Has::Video, Has::Sound, Has::File])),
-         [condition("(entry LIKE ?)", &["%filename%"])]
-      );
-      assert_eq!(plain(&has(&[Has::Link, Has::Image])), [condition(
+      for kind in [Has::File, Has::Sound] {
+         assert_eq!(plain(&has(&[kind])), [condition("(entry LIKE ?)", &[
+            "%filename%"
+         ])]);
+      }
+      assert_eq!(plain(&has(&[Has::Link, Has::File])), [condition(
          "(entry LIKE ? OR entry LIKE ?)",
          &["%http%", "%filename%"]
       )]);
+   }
+
+   /// An embed's type as the entry spells it, the saved message being JSON
+   /// inside the entry's JSON.
+   const IMAGE: &str = r#"%\"type\":\"image\"%"#;
+   const VIDEO: &str = r#"%\"type\":\"video\"%"#;
+   const GIFV: &str = r#"%\"type\":\"gifv\"%"#;
+
+   #[test]
+   fn a_picture_or_video_may_be_an_embed_too() {
+      assert_eq!(plain(&has(&[Has::Image])), [condition(
+         "(entry LIKE ? OR entry LIKE ? OR entry LIKE ?)",
+         &["%filename%", IMAGE, GIFV]
+      )]);
+      assert_eq!(plain(&has(&[Has::Video])), [condition(
+         "(entry LIKE ? OR entry LIKE ? OR entry LIKE ?)",
+         &["%filename%", VIDEO, GIFV]
+      )]);
+      // Each pattern once.
+      assert_eq!(plain(&has(&[Has::Image, Has::Video])), [condition(
+         "(entry LIKE ? OR entry LIKE ? OR entry LIKE ? OR entry LIKE ?)",
+         &["%filename%", IMAGE, GIFV, VIDEO]
+      )]);
+   }
+
+   #[test]
+   fn an_embed_counts_as_what_it_shows() {
+      assert_eq!(embedded("image"), [Has::Image]);
+      assert_eq!(embedded("video"), [Has::Video]);
+      // A GIF from a link, which plays as a video.
+      assert_eq!(embedded("gifv"), [Has::Image, Has::Video]);
+      for other in ["rich", "link", "article", ""] {
+         assert_eq!(embedded(other), [], "{other}");
+      }
    }
 
    #[test]

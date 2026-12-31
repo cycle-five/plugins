@@ -100,6 +100,9 @@ Case does not matter. Different terms must all match. The same term twice means 
   and `mentions:<@&500000000000000005>` for that role. After `from:`, `in:` or `mentions:`, a plain
   number is tried as an ID and as a name.
 - `from:"me"` and `mentions:"me"`, in quotes, mean someone whose name contains "me".
+- `has:image` and `has:video` also find pictures and videos posted as links, which Discord shows in
+  an embed. Such a message has `has:embed` and `has:link` too. `has:file` and `has:sound` find
+  attached files only.
 - An unknown term, such as `note:this`, is searched as text.
 - A known term with a value it cannot use, such as `before:friday`, is left out and a note under the
   box says why. So is `from:me`, `mentions:me` or `mentions:roles` while no account is signed in.
