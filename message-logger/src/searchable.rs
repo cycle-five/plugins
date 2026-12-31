@@ -170,6 +170,9 @@ impl Narrowing {
             Has::Sticker => "%sticker_items%",
             // Every saved message lists its embeds, even when it has none.
             Has::Embed => return,
+            // A kind added to the library since. Nothing is known about where
+            // it shows in an entry, so none may be skipped.
+            _ => return,
          }
          .to_owned();
          if !patterns.contains(&pattern) {

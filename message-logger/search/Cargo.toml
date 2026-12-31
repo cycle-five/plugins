@@ -1,7 +1,9 @@
 [package]
 name              = "message-search"
 version           = "0.1.0"
+description       = "Search over Discord messages: messages and search parameters in, matching messages out"
 edition.workspace = true
 publish.workspace = true
+rust-version      = "1.88"
 
 [dependencies]

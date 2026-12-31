@@ -26,6 +26,7 @@ pub struct Asker {
 /// Its `Display` form is a short note meant to be shown to whoever typed the
 /// term. It names the term but never repeats what was typed after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Problem {
    /// `before:` was given something that is not a date.
    BadBefore,

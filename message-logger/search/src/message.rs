@@ -35,6 +35,7 @@ pub struct Mentions<'a> {
 
 /// Something a message carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Has {
    /// A link in the text.
    Link,
@@ -54,6 +55,7 @@ pub enum Has {
 
 /// Something that is true of a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Is {
    /// It was deleted.
    Deleted,

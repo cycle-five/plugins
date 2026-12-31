@@ -26,6 +26,7 @@ pub enum Name {
 
 /// A kind of mention to look for.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mention {
    /// A mention of a user.
    User(Name),
@@ -47,6 +48,9 @@ pub enum Mention {
 /// two small sigmas, `σ` and `ς`, count as the same letter. Accents still
 /// count, and a letter such as `İ` or the Kelvin sign never counts as a plain
 /// English one.
+///
+/// Curly quotes and apostrophes, `‘` `’` `“` `”`, count as the straight ones,
+/// so `don't` finds `don’t`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Params {
    /// Who sent it.
@@ -246,7 +250,8 @@ fn sent_at(id: u64) -> u64 {
    (id >> 22) + DISCORD_EPOCH
 }
 
-/// The form of `text` in which case does not matter.
+/// The form of `text` in which case does not matter, nor whether quotes are
+/// curly.
 ///
 /// A non-English character whose lowercase holds an English one (`İ`, the
 /// Kelvin sign) is kept as it is. So English letters in the result come only
@@ -254,8 +259,14 @@ fn sent_at(id: u64) -> u64 {
 fn fold(text: &str) -> String {
    let mut folded = String::with_capacity(text.len());
    for character in text.chars() {
-      // Final sigma is already lowercase, but is the same letter as `σ`.
-      let character = if character == 'ς' { 'σ' } else { character };
+      let character = match character {
+         // Final sigma is already lowercase, but is the same letter as `σ`.
+         'ς' => 'σ',
+         // Phones type these for the straight ones.
+         '‘' | '’' => '\'',
+         '“' | '”' => '"',
+         other => other,
+      };
       let lower = character.to_lowercase();
       if !character.is_ascii() && lower.clone().any(|part| part.is_ascii()) {
          folded.push(character);
@@ -488,6 +499,20 @@ mod tests {
    }
 
    #[test]
+   fn curly_quotes_and_apostrophes_are_the_straight_ones() {
+      // Phones type the curly ones.
+      assert!(words(&["don't"]).matches(&saying(&["DON’T"])));
+      assert!(words(&["don’t"]).matches(&saying(&["don't"])));
+      assert!(words(&["'so'"]).matches(&saying(&["‘so’"])));
+      assert!(words(&[r#"say "no""#]).matches(&saying(&["say “no”"])));
+      assert!(from(&[text("o'hara")]).matches(&by(User {
+         id:           3,
+         username:     "x",
+         display_name: Some("O’Hara"),
+      })));
+   }
+
+   #[test]
    fn the_two_small_sigmas_are_the_same_letter() {
       // Greek writes a small sigma as ς at the end of a word and σ elsewhere.
       assert!(words(&["ΟΔΟΣ"]).matches(&saying(&["οδος"])));
@@ -708,6 +733,7 @@ mod tests {
          saying(&["crémeux à İstanbul, \u{212A}elvin"]),
          saying(&["zig++ forever 86420"]),
          saying(&["she said \"marmalade\" in C:\\pantry\nthen kumquat"]),
+         saying(&["the gardener’s “rhubarb”"]),
          pinging(&[QUILL], &[COOKS], false),
          pinging(&[MARGE], &[BAKERS, GARDENERS], true),
       ];
@@ -721,6 +747,7 @@ mod tests {
          words(&["zig++"]),
          words(&["said \"marmalade\""]),
          words(&["c:\\pantry\nthen", "kumquat"]),
+         words(&["gardener's \"rhubarb\""]),
          from(&[text("QUILL")]),
          from(&[text("ωmega вера")]),
          from(&[Name::Id(MARGE.id), text("zoë")]),

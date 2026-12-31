@@ -3,7 +3,7 @@
 //!
 //! There are two ways to say what to look for, and both give [`Params`]:
 //!
-//! - [`parse`] reads terms as a person types them, such as `from:ada dinner`.
+//! - [`parse()`] reads terms as a person types them, such as `from:ada dinner`.
 //! - A program builds [`Params`] itself, from a menu or its own command
 //!   options.
 //!
