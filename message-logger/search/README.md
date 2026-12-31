@@ -115,3 +115,8 @@ In a checkout of the repository, run them from a directory outside it, since its
 ```sh
 cargo test --manifest-path <plugins>/Cargo.toml -p message-search
 ```
+
+## License
+
+Under either the [MIT license](LICENSE-MIT) or the [EUPL-1.2](LICENSE-EUPL), as you choose. This
+covers the library only. The rest of the repository is under the EUPL-1.2.
