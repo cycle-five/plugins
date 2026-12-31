@@ -13,11 +13,14 @@ use crate::{
 /// A user or channel to look for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Name {
-   /// The one with this ID. Also anyone whose name contains these digits, since
-   /// a name can be all digits and a typed number does not say which was meant.
+   /// The one with exactly this ID. Names are not looked at, so someone who
+   /// puts these digits in their name is not matched. A caller that cannot tell
+   /// whether typed digits are an ID or a name can ask for both.
    Id(u64),
    /// Any whose name contains this text, ignoring case. For a user, the
-   /// username or the display name.
+   /// username or the display name. An empty text matches every name, so it
+   /// asks only that there is one: any known author or any mentioned user, but
+   /// only a channel whose name is known.
    Text(String),
 }
 
@@ -40,9 +43,10 @@ pub enum Mention {
 /// empty field asks nothing. `words` is the exception within a field: every one
 /// of them must be found.
 ///
-/// Ignoring case means comparing lowercase forms, so `été` finds `ÉTÉ`. Accents
-/// still count, and a letter such as `İ` or the Kelvin sign never counts as a
-/// plain English one.
+/// Ignoring case means comparing lowercase forms, so `été` finds `ÉTÉ`, and the
+/// two small sigmas, `σ` and `ς`, count as the same letter. Accents still
+/// count, and a letter such as `İ` or the Kelvin sign never counts as a plain
+/// English one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Params {
    /// Who sent it.
@@ -60,7 +64,8 @@ pub struct Params {
    pub sent:     Vec<Range<u64>>,
    /// Words or phrases that must all appear, ignoring case. Each is found
    /// anywhere in one of the message's [`texts`](Message::texts), inside a
-   /// longer word too, and they need not all be in the same one.
+   /// longer word too, and they need not all be in the same one. An empty entry
+   /// is found in any text, so it only rules out a message with no texts.
    pub words:    Vec<String>,
    /// Further parameters that must match as well, as added by [`Params::and`].
    pub also:     Vec<Params>,
@@ -125,15 +130,24 @@ impl Params {
    ///
    /// Each group lists alternatives. A matching message written as JSON
    /// contains at least one string from every group, ignoring the case of
-   /// English letters. That holds for JSON holding the author, the mentioned
-   /// users and roles, and everything in [`texts`](Message::texts), with
-   /// English letters and digits written as themselves. Channel names need not
-   /// be in it.
+   /// English letters. That holds for JSON with all of these in it, English
+   /// letters and digits written as themselves:
+   ///
+   /// - the ID, username and display name of the author and of each mentioned
+   ///   user
+   /// - the ID of each mentioned role
+   /// - everything in [`texts`](Message::texts)
+   ///
+   /// Channels need not be in it. A name or text that the caller takes from
+   /// somewhere else to build a [`Message`], such as a second map, is not
+   /// covered unless it is in the JSON too.
    ///
    /// Every string is a non-empty run of ASCII letters and digits, so it can be
    /// put into a search pattern without escaping, and no group is empty. No
-   /// groups means nothing can be skipped. A message containing them may still
-   /// not match, so check it with [`Params::matches`].
+   /// groups means this promises nothing, not that everything matches:
+   /// [`Mention::Roles`] with no roles gives no group and matches nothing. A
+   /// message containing the strings may still not match, so check it with
+   /// [`Params::matches`].
    #[must_use]
    pub fn required(&self) -> Vec<Vec<String>> {
       // One group for each word, since all of them must be there.
@@ -187,7 +201,7 @@ impl Name {
             .any(|name| fold(name).contains(&part))
       };
       match self {
-         Name::Id(wanted) => *wanted == id || named(&wanted.to_string()),
+         Name::Id(wanted) => *wanted == id,
          Name::Text(text) => named(text),
       }
    }
@@ -240,6 +254,8 @@ fn sent_at(id: u64) -> u64 {
 fn fold(text: &str) -> String {
    let mut folded = String::with_capacity(text.len());
    for character in text.chars() {
+      // Final sigma is already lowercase, but is the same letter as `σ`.
+      let character = if character == 'ς' { 'σ' } else { character };
       let lower = character.to_lowercase();
       if !character.is_ascii() && lower.clone().any(|part| part.is_ascii()) {
          folded.push(character);
@@ -362,14 +378,27 @@ mod tests {
    }
 
    #[test]
-   fn an_id_matches_the_id_or_a_name_holding_those_digits() {
-      assert!(from(&[Name::Id(111)]).matches(&by(ADA)));
-      assert!(!from(&[Name::Id(11)]).matches(&by(ADA)));
-      assert!(from(&[Name::Id(1984)]).matches(&by(User {
+   fn an_id_matches_that_id_and_not_a_name_holding_its_digits() {
+      // Someone calling themselves by another user's ID is still not that user.
+      let impostor = User {
          id:           3,
-         username:     "winston1984",
-         display_name: None,
-      })));
+         username:     "u111",
+         display_name: Some("111"),
+      };
+      let author = from(&[Name::Id(111)]);
+      let mentioned = mentioning(&[Mention::User(Name::Id(111))]);
+
+      assert!(author.matches(&by(ADA)));
+      assert!(!author.matches(&by(impostor)));
+      assert!(mentioned.matches(&pinging(&[ADA], &[], false)));
+      assert!(!mentioned.matches(&pinging(&[impostor], &[], false)));
+      assert!(!in_channel(Name::Id(9)).matches(&Message {
+         channel: Some(Channel {
+            id:   3,
+            name: Some("room-9"),
+         }),
+         ..Message::default()
+      }));
    }
 
    #[test]
@@ -456,6 +485,34 @@ mod tests {
       assert!(words(&["été"]).matches(&saying(&["ÉTÉ"])));
       assert!(words(&["ΣΟΦ"]).matches(&saying(&["σοφ"])));
       assert!(!words(&["ete"]).matches(&saying(&["été"])));
+   }
+
+   #[test]
+   fn the_two_small_sigmas_are_the_same_letter() {
+      // Greek writes a small sigma as ς at the end of a word and σ elsewhere.
+      assert!(words(&["ΟΔΟΣ"]).matches(&saying(&["οδος"])));
+      assert!(words(&["οδος"]).matches(&saying(&["ΟΔΟΣ"])));
+      assert!(words(&["οδοσ"]).matches(&saying(&["οδος"])));
+      assert!(from(&[text("ΟΔΟΣ")]).matches(&by(User {
+         id:           3,
+         username:     "οδος",
+         display_name: None,
+      })));
+   }
+
+   #[test]
+   fn an_empty_string_asks_only_that_there_is_something() {
+      assert!(words(&[""]).matches(&saying(&["a"])));
+      assert!(!words(&[""]).matches(&Message::default()));
+      assert!(from(&[text("")]).matches(&by(BOB)));
+      assert!(mentioning(&[Mention::User(text(""))]).matches(&pinging(&[BOB], &[], false)));
+      assert!(!in_channel(text("")).matches(&Message {
+         channel: Some(Channel {
+            id:   9,
+            name: None,
+         }),
+         ..Message::default()
+      }));
    }
 
    #[test]
@@ -593,14 +650,22 @@ mod tests {
    /// A message as a caller might save it. Channel names are left out on
    /// purpose.
    fn as_json(message: &Message<'_>) -> String {
+      let string = |value: &str| {
+         let escaped = value
+            .replace('\\', r"\\")
+            .replace('"', r#"\""#)
+            .replace('\n', r"\n");
+         format!(r#""{escaped}""#)
+      };
       let user = |user: &User<'_>| {
          format!(
-            r#"{{"id":"{}","username":"{}","global_name":"{}"}}"#,
+            r#"{{"id":"{}","username":{},"global_name":{}}}"#,
             user.id,
-            user.username,
-            user.display_name.unwrap_or_default()
+            string(user.username),
+            string(user.display_name.unwrap_or_default())
          )
       };
+      let texts: Vec<String> = message.texts.iter().map(|text| string(text)).collect();
       let users: Vec<String> = message.mentions.users.iter().map(user).collect();
       let roles: Vec<String> = message
          .mentions
@@ -609,10 +674,10 @@ mod tests {
          .map(|role| format!(r#""{role}""#))
          .collect();
       format!(
-         r#"{{"id":"{}","author":{},"content":["{}"],"mentions":[{}],"mention_roles":[{}]}}"#,
+         r#"{{"id":"{}","author":{},"content":[{}],"mentions":[{}],"mention_roles":[{}]}}"#,
          message.id,
          message.author.as_ref().map(user).unwrap_or_default(),
-         message.texts.join(r#"",""#).replace('\n', "\\n"),
+         texts.join(","),
          users.join(","),
          roles.join(",")
       )
@@ -620,44 +685,74 @@ mod tests {
 
    #[test]
    fn every_match_contains_the_required_text() {
+      // Full-length IDs and unusual words, so that the JSON's own keys and
+      // punctuation cannot stand in for something that is not really there.
+      const QUILL: User<'static> = User {
+         id:           730_519_846_275_913_648,
+         username:     "quillon",
+         display_name: Some("Ωmega Вера Zoë"),
+      };
+      const MARGE: User<'static> = User {
+         id:           864_207_531_975_318_642,
+         username:     "marjoram",
+         display_name: None,
+      };
+      const COOKS: u64 = 912_384_756_192_837_465;
+      const BAKERS: u64 = 578_496_123_857_496_213;
+      const GARDENERS: u64 = 649_731_825_946_173_528;
+
       let messages = [
-         Message::default(),
-         by(ADA),
-         by(BOB),
-         saying(&["Dinner at EIGHT?", "lunch\nat noon"]),
-         saying(&["ÉTÉ à İstanbul, \u{212A}elvin"]),
-         saying(&["c++ rocks 111"]),
-         pinging(&[ADA], &[5], false),
-         pinging(&[BOB], &[6, 7], true),
+         by(QUILL),
+         by(MARGE),
+         saying(&["Turnips at EIGHT?", "brunch\nat noon"]),
+         saying(&["crémeux à İstanbul, \u{212A}elvin"]),
+         saying(&["zig++ forever 86420"]),
+         saying(&["she said \"marmalade\" in C:\\pantry\nthen kumquat"]),
+         pinging(&[QUILL], &[COOKS], false),
+         pinging(&[MARGE], &[BAKERS, GARDENERS], true),
       ];
       let queries = [
-         Params::default(),
          words(&["eight"]),
-         words(&["at noon", "dinner"]),
-         words(&["lunch\nat"]),
-         words(&["été"]),
+         words(&["at noon", "turnips"]),
+         words(&["brunch\nat"]),
+         words(&["CRÉMEUX"]),
          words(&["İstanbul"]),
          words(&["\u{212A}ELVIN"]),
-         words(&["c++"]),
-         from(&[text("ADA")]),
-         from(&[Name::Id(222), text("count")]),
-         mentioning(&[Mention::User(Name::Id(111))]),
-         mentioning(&[Mention::User(text("Bob")), Mention::Roles(vec![5])]),
-         mentioning(&[Mention::Everyone, Mention::User(text("ada"))]),
-         words(&["rocks"]).and(words(&["111"])),
+         words(&["zig++"]),
+         words(&["said \"marmalade\""]),
+         words(&["c:\\pantry\nthen", "kumquat"]),
+         from(&[text("QUILL")]),
+         from(&[text("ωmega вера")]),
+         from(&[Name::Id(MARGE.id), text("zoë")]),
+         mentioning(&[Mention::User(Name::Id(QUILL.id))]),
+         mentioning(&[Mention::User(text("Marj")), Mention::Roles(vec![COOKS])]),
+         mentioning(&[Mention::Roles(vec![GARDENERS])]),
+         mentioning(&[Mention::Everyone, Mention::User(text("quill"))]),
+         words(&["forever"]).and(words(&["86420"])),
       ];
+      // Everything the JSON holds when a message holds nothing.
+      let nobody = User {
+         id:           0,
+         username:     "",
+         display_name: None,
+      };
+      let bare = as_json(&Message {
+         author: Some(nobody),
+         ..pinging(&[nobody], &[], false)
+      });
 
       for params in &queries {
          let required = params.required();
+         for part in required.iter().flatten() {
+            assert!(!bare.contains(part), "{part:?} is in every message's JSON");
+         }
          let mut matched = false;
          for message in messages.iter().filter(|message| params.matches(message)) {
             matched = true;
             let json = as_json(message).to_ascii_lowercase();
             for group in &required {
                assert!(
-                  group
-                     .iter()
-                     .any(|part| json.contains(&part.to_ascii_lowercase())),
+                  group.iter().any(|part| json.contains(part)),
                   "{params:?} matched {json} without any of {group:?}"
                );
             }
