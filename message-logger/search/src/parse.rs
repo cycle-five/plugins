@@ -84,6 +84,10 @@ impl std::fmt::Display for Problem {
 ///   L"`. A term with no value yet is ignored.
 /// - Quotes start a phrase only at the start of a term or right after its
 ///   colon, so the one in `5"` is text. An unclosed quote runs to the end.
+///   Curly quotes `“` `”` count as `"`. Single quotes are text.
+/// - `from:`, `in:` and `mentions:` drop one leading `@` or `#`, so
+///   `in:#general` is `in:general`. In quotes it stays: `from:"@ada"` looks for
+///   a name containing `@ada`.
 /// - Anything else is a word as typed, such as `note:this`, a web address, or a
 ///   quoted `"from:ada"`.
 /// - `mentions:"me"` is someone whose name contains "me", and likewise for
@@ -114,6 +118,14 @@ pub fn parse(
       };
       let (value, quoted, after_value) = split_value(after_name);
       rest = after_value.trim_start();
+      // People write `in:#general` and `from:@ada` as Discord shows them, but
+      // names carry neither sign. Quotes keep it, for a name that does.
+      let value = match term {
+         Some(Term::From | Term::In | Term::Mentions) if !quoted => {
+            value.strip_prefix(['@', '#']).unwrap_or(value)
+         },
+         _ => value,
+      };
       // Nothing typed yet, or an empty phrase. Skipping it here also keeps
       // empty strings, which would match anything, out of the params.
       if value.is_empty() {
@@ -237,9 +249,11 @@ fn split_term(text: &str) -> Option<(Term, &str)> {
 /// everything up to the next space. Returns the value, whether it was quoted,
 /// and what follows it.
 fn split_value(text: &str) -> (&str, bool, &str) {
-   match text.strip_prefix('"') {
+   // Phones type curly quotes, and do not always pair them up properly.
+   const QUOTES: [char; 3] = ['"', '“', '”'];
+   match text.strip_prefix(QUOTES) {
       Some(inside) => {
-         let (value, rest) = inside.split_once('"').unwrap_or((inside, ""));
+         let (value, rest) = inside.split_once(QUOTES).unwrap_or((inside, ""));
          (value, true, rest)
       },
       None => {
@@ -987,11 +1001,89 @@ mod tests {
    }
 
    #[test]
+   fn a_leading_at_or_hash_is_dropped_from_a_name() {
+      assert_eq!(found("in:#general"), [1]);
+      assert_eq!(found("from:@ada"), [1]);
+      assert_eq!(found("mentions:@ada"), [2]);
+      assert_eq!(found("mentions:@everyone"), [3]);
+      assert_eq!(found("mentions:@here"), [3]);
+      assert_eq!(found("mentions:@me"), [2]);
+      assert_eq!(found("mentions:@roles"), [2]);
+      for term in ["from:", "in:", "mentions:"] {
+         for sign in ["@", "#"] {
+            for value in ["123", "ada", "me", "everyone", "<@1>", "<#1>", "<@&1>"] {
+               assert_eq!(
+                  params(&format!("{term}{sign}{value}")),
+                  params(&format!("{term}{value}")),
+                  "{term}{sign}{value}"
+               );
+            }
+         }
+      }
+      // Only one sign, and only for these terms.
+      assert_eq!(params("from:@@ada").from, [Name::Text("@ada".to_owned())]);
+      assert_eq!(params("#general @ada").words, ["#general", "@ada"]);
+      assert_eq!(problems("has:#link is:@edited").len(), 2);
+   }
+
+   #[test]
+   fn a_lone_at_or_hash_is_an_empty_value() {
+      for text in ["from:@", "in:#", "mentions:@", "mentions:# "] {
+         assert_eq!(
+            parse(text, None, utc),
+            (Params::default(), vec![]),
+            "{text:?}"
+         );
+      }
+   }
+
+   #[test]
+   fn a_quoted_value_keeps_its_at_or_hash() {
+      assert_eq!(params(r#"from:"@ada""#).from, [Name::Text(
+         "@ada".to_owned()
+      )]);
+      assert_eq!(params(r##"in:"#general""##).channels, [Name::Text(
+         "#general".to_owned()
+      )]);
+      assert_eq!(params(r#"mentions:"@me""#).mentions, [Mention::User(
+         Name::Text("@me".to_owned())
+      )]);
+   }
+
+   #[test]
+   fn curly_quotes_are_quotes() {
+      assert_eq!(found("“at eight”"), [1]);
+      // Any of the three opens a phrase, and any of them closes it.
+      for open in ['"', '“', '”'] {
+         for close in ['"', '“', '”'] {
+            let text = format!("{open}a b{close}c from:{open}Ada L{close}");
+            assert_eq!(params(&text).words, ["a b", "c"], "{text}");
+            assert_eq!(
+               params(&text).from,
+               [Name::Text("Ada L".to_owned())],
+               "{text}"
+            );
+         }
+      }
+      assert_eq!(params("“from:ada”").words, ["from:ada"]);
+      assert_eq!(params("mentions:“me”").mentions, [Mention::User(
+         Name::Text("me".to_owned())
+      )]);
+      assert_eq!(params("“at eight ").words, ["at eight "]);
+      assert!(params("“” from:“”").is_empty());
+      // Inside a word, and single quotes, are text.
+      assert_eq!(params("5” a“b 'c d' ‘e’").words, [
+         "5”", "a“b", "'c", "d'", "‘e’"
+      ]);
+   }
+
+   #[test]
    fn no_input_panics() {
       let mixed = concat!(
          r#"é:"🎉 from:"Ada é" in:<#1> mentions:<@&2> mentions:<@!🎉> has:é is:"é"#,
          r#"" before:2026-é2-01 after:202é-01-01 during:2026-12-25 🎉:from: fro🎉:x "" :" 'é"#,
          r#"from🎉 mentions:me mentions:roles x:"y"#,
+         " from:@é in:# mentions:@“é” “🎉” from:”",
       );
       let letters: Vec<char> = mixed.chars().collect();
       for start in 0..letters.len() {
