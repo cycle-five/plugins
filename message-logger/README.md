@@ -89,16 +89,17 @@ stop typing.
 | `after:2026-12-25` | Sent after that day |
 | `during:2026-12-25` | Sent on that day |
 
-Case does not matter. Different terms must all match. The same term twice means either, so
+Case does not matter, and curly quotes and apostrophes count as straight ones, so `don't` finds
+`don’t`. Different terms must all match. The same term twice means either, so
 `from:ada from:bob` finds both, but every word and every date term must hold.
 
 - Put names with spaces in quotes: `from:"Ada L"`. Curly quotes work too.
 - A space after the colon is fine: `from: ada` is `from:ada`. A term with nothing after it, or with
   another term after it, is ignored.
 - `@` or `#` before a name is dropped: `from:@ada` and `in:#general` work. Inside quotes it stays.
-- A pasted mention such as `<@100000000000000001>` or `<#300000000000000003>` stands for that ID,
-  and `mentions:<@&500000000000000005>` for that role. After `from:`, `in:` or `mentions:`, a plain
-  number is tried as an ID and as a name.
+- After `from:`, `in:` or `mentions:`, a pasted mention such as `<@100000000000000001>` or
+  `<#300000000000000003>` stands for that ID, `mentions:<@&500000000000000005>` stands for that
+  role, and a plain number is tried as an ID and as a name.
 - `from:"me"` and `mentions:"me"`, in quotes, mean someone whose name contains "me".
 - `has:image` and `has:video` also find pictures and videos posted as links, which Discord shows in
   an embed. Such a message has `has:embed` and `has:link` too. `has:file` and `has:sound` find
@@ -115,13 +116,16 @@ Limits:
 - `in:` takes channel names from Discord's cache, which has none for threads and DMs. Find those by
   ID.
 - "My roles" are the roles you have now, not the ones you had when the message was sent.
+- Roles from a server missing from Discord's cache are not counted among yours.
+- Mentions in a message are saved as IDs, so searching the text for a name does not find them. Use
+  `mentions:`.
 - @here and @everyone cannot be told apart. Discord saves one flag for both.
 - A message without a saved copy of Discord's data has an author ID at most, and no mentions.
 - Text in embeds and attachment names is not searched.
 - Dates go by when the message was sent, in local time, not when it was deleted or edited.
 - Archived files are not searched. Search covers what the log shows.
-- Searches which must read everything, such as words with accented letters, are slower on a very
-  large log.
+- Searches which must read everything, such as words written entirely in another alphabet, are
+  slower on a very large log.
 
 The matching is a library of its own, [`search`](search), which a Rust program can use without the
 plugin.

@@ -20,7 +20,7 @@ message-search = { git = "https://github.com/sunbird-tools/plugins" }
 Both ways give a `Params`:
 
 - `parse` reads text as a person types it, such as `from:ada has:link dinner`, and returns a note
-  for each thing it could not use. Its docs list the terms.
+  for each kind of thing it could not use. Its docs list the terms.
 - Your program fills in `Params` itself, say from command options.
 
 `Params::and` combines two, so that both must match. Then filter with `search`, or ask about one
@@ -35,16 +35,17 @@ There is no trait to implement. You pass `search` a function that reads one of y
 use message_search::{Asker, Message, Params, User, parse, search};
 
 struct Post {
-   id:     u64,
-   author: String,
-   body:   String,
+   id:        u64,
+   author_id: u64,
+   author:    String,
+   body:      String,
 }
 
 fn read(post: &Post) -> Message<'_> {
    Message {
       id: post.id,
       author: Some(User {
-         id:           7,
+         id:           post.author_id,
          username:     &post.author,
          display_name: None,
       }),
@@ -54,8 +55,8 @@ fn read(post: &Post) -> Message<'_> {
 }
 
 let posts = [
-   Post { id: 2, author: "ada".to_owned(), body: "Dinner at eight?".to_owned() },
-   Post { id: 1, author: "bob".to_owned(), body: "lunch".to_owned() },
+   Post { id: 2, author_id: 7, author: "ada".to_owned(), body: "Dinner at eight?".to_owned() },
+   Post { id: 1, author_id: 8, author: "bob".to_owned(), body: "lunch".to_owned() },
 ];
 
 // Typed text. The asker is who "me" and "my roles" are, and the last argument
@@ -100,9 +101,11 @@ assert_eq!(params.words, ["dinner"]);
 
 ## Skipping messages early
 
-`Params::required` lists strings that every match contains when written as JSON with its names, IDs
-and texts, so you can skip other messages before building them, say with `LIKE` in a database.
-Using it is optional, and what it lets through must still be matched; its docs give the exact terms.
+`Params::required` returns groups of strings. A match, written as JSON with its names, IDs and
+texts, contains at least one string from every group, ignoring the case of English letters. So you
+can skip other messages before building them, say with `LIKE` in a database (`OR` within a group,
+`AND` between groups). Using it is optional, and what it lets through must still be matched; its
+docs give the exact terms.
 
 ## Tests
 
