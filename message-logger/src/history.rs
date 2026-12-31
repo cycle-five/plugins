@@ -21,12 +21,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
 
 const RETRY_MS: u32 = 10_000;
 
-/// Deletion by age, for when old history is not archived.
 const EXPIRE: &str = "DELETE FROM history WHERE at < ?";
-
-/// Deletion of rows just archived. The comment tells it apart from [`EXPIRE`],
-/// which is withdrawn while archiving.
-const ARCHIVED: &str = "DELETE FROM history WHERE at < ? -- archived";
 
 pub(super) fn number(n: u64) -> Value {
    Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
@@ -136,7 +131,7 @@ pub(super) async fn init(options: &Options) -> Result<(), String> {
       }
       database::execute(EXPIRE.into(), vec![number(cutoff(options))]).await?;
       if archiving(options) {
-         rotate();
+         prune();
       }
    } else {
       database::execute("DELETE FROM history".into(), vec![]).await?;
@@ -155,7 +150,9 @@ struct Pending {
    commands:   Vec<Statement>,
    running:    bool,
    generation: u64,
-   rotate:     bool,
+   /// History past the days to keep is to be archived or deleted. Which of
+   /// the two is settled when it runs, as the settings may change meanwhile.
+   aged:       bool,
    export:     bool,
    /// No rotation before this time (ms), set when one fails.
    retry_at:   u64,
@@ -283,29 +280,11 @@ pub(super) fn enabled(on: bool) {
    }
 }
 
-/// Deals with history past the days to keep, by archiving or deleting it.
+/// Queues dealing with history past the days to keep.
 pub(super) fn prune() {
-   if !ENABLED.get() {
-      return;
+   if ENABLED.get() {
+      queue(|pending| pending.aged = true);
    }
-   let options = Options::load();
-   if archiving(&options) {
-      rotate();
-      return;
-   }
-   let oldest = cutoff(&options);
-   if oldest > 0 {
-      queue(|pending| {
-         pending
-            .commands
-            .push(statement(EXPIRE, vec![number(oldest)]));
-      });
-   }
-}
-
-/// Queues an archive of old history, which happens only once one is due.
-pub(super) fn rotate() {
-   queue(|pending| pending.rotate = true);
 }
 
 /// Queues an export of everything saved.
@@ -491,30 +470,41 @@ async fn export_saved() {
    }
 }
 
-/// Archives history past the days to keep if a rotation is due. Returns the
-/// time before which every row is now in an archive.
-async fn archive_due(options: &Options) -> Result<Option<u64>, String> {
+/// The time before which every row is to be archived, if a rotation is due.
+async fn rotation_due(options: &Options) -> Result<Option<u64>, String> {
    let found = database::query("SELECT MIN(at) FROM history".into(), vec![]).await?;
    let oldest = match found.rows.first().map(Vec::as_slice) {
       Some([Value::Integer(at)]) => u64::try_from(*at).ok(),
       _ => None,
    };
-   let Some(before) = dates::rotation(now(), whole_days(options.days_to_keep), oldest) else {
-      return Ok(None);
-   };
-   Ok(archive::write(Some(before)).await?.map(|_| before))
+   Ok(dates::rotation(
+      now(),
+      whole_days(options.days_to_keep),
+      oldest,
+   ))
 }
 
 /// Archives old history, then deletes what was archived. A failed archive
 /// deletes nothing and waits a day, since every try can leave a folder behind.
 /// `Err` means the delete after a good archive is still queued.
-async fn rotate_old() -> Result<(), String> {
-   let options = Options::load();
-   if !ENABLED.get() || !archiving(&options) || now() < PENDING.with_borrow(|p| p.retry_at) {
+async fn rotate_old(options: &Options) -> Result<(), String> {
+   if now() < PENDING.with_borrow(|p| p.retry_at) {
       return Ok(());
    }
-   match archive_due(&options).await {
-      Ok(Some(before)) => commit(vec![statement(ARCHIVED, vec![number(before)])]).await,
+   let before = match rotation_due(options).await {
+      Ok(Some(before)) => before,
+      Ok(None) => return Ok(()),
+      // Nothing was tried, so the next check need not wait.
+      Err(err) => {
+         write(
+            Level::Warn,
+            &format!("checking for history to archive: {err}"),
+         );
+         return Ok(());
+      },
+   };
+   match archive::write(Some(before)).await {
+      Ok(Some(_)) => commit(vec![statement(EXPIRE, vec![number(before)])]).await,
       Ok(None) => Ok(()),
       Err(err) => {
          PENDING.with_borrow_mut(|p| p.retry_at = now() + DAY);
@@ -527,62 +517,81 @@ async fn rotate_old() -> Result<(), String> {
    }
 }
 
+/// Archives or deletes history past the days to keep, as the settings now say.
+/// A failed delete stays asked for.
+async fn age_out() -> Result<(), String> {
+   let options = Options::load();
+   if !ENABLED.get() {
+      return Ok(());
+   }
+   if archiving(&options) {
+      return rotate_old(&options).await;
+   }
+   let oldest = cutoff(&options);
+   if oldest > 0
+      && let Err(err) = database::execute(EXPIRE.into(), vec![number(oldest)]).await
+   {
+      PENDING.with_borrow_mut(|p| p.aged = true);
+      return Err(err);
+   }
+   Ok(())
+}
+
+/// Carries out everything queued, writes first so that an export or an archive
+/// has every change made before it.
 async fn drain() -> Result<(), String> {
    loop {
-      let mut batch = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.commands));
-      // An outage can hold a deletion by age until after archiving is turned
-      // on, when the rows it names are to be archived instead.
-      if !batch.is_empty() && archiving(&Options::load()) {
-         batch.retain(|command| command.sql != EXPIRE);
-      }
+      let batch = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.commands));
       if !batch.is_empty() {
          commit(batch).await?;
          continue;
+      }
+      // Without an account nothing is read or collected, but the queued work
+      // below still runs.
+      if let Some(account) = STATE.with_borrow(|s| s.account) {
+         let (generation, ids) = PENDING.with_borrow_mut(|p| {
+            let ids = STATE.with_borrow(|s| {
+               p.reads.retain(|id| !s.checked.contains(id));
+               p.dirty
+                  .union(&p.reads)
+                  .filter(|id| !s.checked.contains(id))
+                  .copied()
+                  .take(16)
+                  .collect::<Vec<_>>()
+            });
+            (p.generation, ids)
+         });
+         if !ids.is_empty() {
+            let marks = vec!["?"; ids.len()].join(",");
+            let sql = format!("SELECT id,entry FROM history WHERE account=? AND id IN ({marks})");
+            let mut args = vec![key(account)];
+            args.extend(ids.iter().copied().map(key));
+            read(account, sql, args).await?;
+            if PENDING.with_borrow(|p| generation == p.generation) {
+               STATE.with_borrow_mut(|state| {
+                  if state.checked.len() >= LIMIT {
+                     state.checked.retain(|id| state.seen.contains_key(id));
+                  }
+                  state.checked.extend(ids);
+               });
+            }
+            continue;
+         }
+         PENDING.with_borrow_mut(|p| collect(p, false));
+         if PENDING.with_borrow(|p| !p.commands.is_empty()) {
+            continue;
+         }
       }
       // Exporting goes first, so it includes what a rotation is about to move.
       if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.export)) {
          export_saved().await;
          continue;
       }
-      if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.rotate)) {
-         rotate_old().await?;
+      if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.aged)) {
+         age_out().await?;
          continue;
       }
-      let Some(account) = STATE.with_borrow(|s| s.account) else {
-         break;
-      };
-      let (generation, ids) = PENDING.with_borrow_mut(|p| {
-         let ids = STATE.with_borrow(|s| {
-            p.reads.retain(|id| !s.checked.contains(id));
-            p.dirty
-               .union(&p.reads)
-               .filter(|id| !s.checked.contains(id))
-               .copied()
-               .take(16)
-               .collect::<Vec<_>>()
-         });
-         (p.generation, ids)
-      });
-      if ids.is_empty() {
-         PENDING.with_borrow_mut(|p| collect(p, false));
-         if PENDING.with_borrow(|p| p.commands.is_empty()) {
-            break;
-         }
-         continue;
-      }
-      let marks = vec!["?"; ids.len()].join(",");
-      let sql = format!("SELECT id,entry FROM history WHERE account=? AND id IN ({marks})");
-      let mut args = vec![key(account)];
-      args.extend(ids.iter().copied().map(key));
-      read(account, sql, args).await?;
-      if PENDING.with_borrow(|p| generation == p.generation) {
-         STATE.with_borrow_mut(|state| {
-            if state.checked.len() >= LIMIT {
-               state.checked.retain(|id| state.seen.contains_key(id));
-            }
-            state.checked.extend(ids);
-         });
-      }
+      break;
    }
    Ok(())
 }
