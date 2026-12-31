@@ -58,19 +58,20 @@ pub(super) fn close() {
 
 /// The channel names matching `params` takes, read from Discord's cache the
 /// first time this dialog needs them.
-async fn channels(params: &Params) -> Rc<HashMap<u64, String>> {
+async fn channels(params: &Params) -> Result<Rc<HashMap<u64, String>>, String> {
    if !find::names_channels(params) {
-      return Rc::default();
+      return Ok(Rc::default());
    }
    if let Some(names) = CHANNELS.with_borrow(Clone::clone) {
-      return names;
+      return Ok(names);
    }
    let closes = CLOSES.get();
-   let names = Rc::new(find::channel_names().await);
+   // A failed read is not kept, so the next search tries again.
+   let names = Rc::new(find::channel_names().await?);
    if CLOSES.get() == closes {
       CHANNELS.set(Some(Rc::clone(&names)));
    }
-   names
+   Ok(names)
 }
 
 /// Whether an item for `entry` would hold only its labels, as for a delete of a
@@ -91,13 +92,14 @@ async fn load(
    params: &Params,
 ) -> Result<(Vec<Entry>, Option<Key>), String> {
    let closes = CLOSES.get();
-   let channels = channels(params).await;
+   let channels = channels(params).await?;
    let mut narrow = searchable::narrowing(params, &channels);
    let mut found = Vec::new();
    // One more than is shown, to know whether anything is left.
    let mut size = SHOWN + 1;
    loop {
-      let rows = history::page(before, size, &mut narrow).await?;
+      let closed = || CLOSES.get() != closes;
+      let rows = history::page(before, size, &mut narrow, closed).await?;
       if rows.is_empty() || CLOSES.get() != closes {
          return Ok((found, None));
       }

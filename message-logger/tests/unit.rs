@@ -25,9 +25,11 @@ mod narrowing {
 
    use crate::searchable::{
       Condition,
+      Retry,
       has_link,
       media,
       narrowing,
+      retry,
    };
 
    /// Milliseconds from the Unix epoch to 2015, where snowflake time starts.
@@ -241,14 +243,20 @@ mod narrowing {
 
    #[test]
    fn a_range_no_id_falls_in_skips_everything() {
-      // Too late to have an ID, before any ID, and empty.
-      for range in [u64::MAX - 1..u64::MAX, 0..EPOCH, EPOCH + 9..EPOCH + 9] {
-         let found = plain(&sent(std::slice::from_ref(&range)));
-         let impossible = found == [condition("0", &[])]
-            || found == [condition("((id < ?))", &[&first(0)])]
-            || found == [condition("((id >= ? AND id < ?))", &[&first(9), &first(9)])];
-         assert!(impossible, "{range:?}: {found:?}");
-      }
+      // Too late for any ID to have been made.
+      assert_eq!(plain(&sent(&[u64::MAX - 1..u64::MAX])), [condition(
+         "0",
+         &[]
+      )]);
+      // Over before the first ID.
+      assert_eq!(plain(&sent(&[0..EPOCH])), [condition("((id < ?))", &[
+         &first(0)
+      ])]);
+      // Empty.
+      assert_eq!(plain(&sent(&[EPOCH + 9..EPOCH + 9])), [condition(
+         "((id >= ? AND id < ?))",
+         &[&first(9), &first(9)]
+      )]);
    }
 
    #[test]
@@ -257,16 +265,52 @@ mod narrowing {
       assert_eq!(plain(&words(&[]).and(roles(&[]))), [condition("0", &[])]);
    }
 
+   /// Any entry whose message mentions a role, whether its ID is written as a
+   /// string or a number.
+   fn some_role() -> Condition {
+      condition("entry GLOB ?", &[r#"*mention_roles\":[[][\0-9]*"#])
+   }
+
+   #[test]
+   fn too_many_roles_to_list_ask_only_for_some_role() {
+      let many: Vec<u64> = (1000..2000).collect();
+      assert_eq!(plain(&roles(&many)), [some_role()]);
+      assert_eq!(plain(&roles(&many).and(words(&["a"]))), [
+         condition("(entry LIKE ?)", &["%a%"]),
+         some_role(),
+      ]);
+      // A list that other values leave no room for counts too.
+      let forty: Vec<u64> = (1000..1040).collect();
+      let words: Vec<String> = (0..20).map(|n| format!("w{n}")).collect();
+      let found = plain(&Params {
+         words,
+         ..roles(&forty)
+      });
+      assert_eq!(found.last(), Some(&some_role()));
+      // Listed roles say more than the fixed pattern would.
+      assert_eq!(plain(&roles(&[5])), [condition("(entry LIKE ?)", &["%5%"])]);
+      // A mention of anything else is as good.
+      let or_everyone = Params {
+         mentions: vec![Mention::Roles(many), Mention::Everyone],
+         ..Params::default()
+      };
+      assert_eq!(plain(&or_everyone), []);
+   }
+
+   #[test]
+   fn a_narrowed_read_is_tried_smaller_only_twice() {
+      assert_eq!(retry(200, 1, true), Retry::Smaller);
+      assert_eq!(retry(100, 2, true), Retry::Smaller);
+      assert_eq!(retry(50, 3, true), Retry::Unnarrowed);
+      // Nothing smaller to try.
+      assert_eq!(retry(1, 1, true), Retry::Unnarrowed);
+      // Large entries may take many halvings.
+      assert_eq!(retry(3, 7, false), Retry::Smaller);
+      assert_eq!(retry(1, 8, false), Retry::GiveUp);
+   }
+
    #[test]
    fn more_values_than_a_query_should_hold_are_left_out() {
-      let many: Vec<u64> = (1000..2000).collect();
-      assert_eq!(plain(&roles(&many)), []);
-      // The rest is still used.
-      assert_eq!(plain(&roles(&many).and(words(&["a"]))), [condition(
-         "(entry LIKE ?)",
-         &["%a%"]
-      )]);
-
       // However much is asked, the query stays small enough for SQLite.
       let words: Vec<String> = (0..500).map(|n| format!("w{n}")).collect();
       let ranges = (0..500).map(|n| EPOCH + n * 2..EPOCH + n * 2 + 1).collect();

@@ -16,7 +16,11 @@ use sunbird::plugin::{
 };
 
 use super::{
-   searchable::Condition,
+   searchable::{
+      Condition,
+      Retry,
+      retry,
+   },
    *,
 };
 
@@ -352,13 +356,15 @@ fn older(narrow: &[Condition]) -> String {
 ///
 /// `narrow` lets the database pass over rows the caller would drop anyway, so
 /// what comes back may still hold some. History in memory ignores it. It is
-/// emptied if the database cannot manage it.
+/// emptied if the database cannot manage it. `unwanted` says that nobody is
+/// waiting for the answer any more, so a failed query is not tried again.
 ///
 /// Fails if history is cleared or the account switched during the read.
 pub(super) async fn page(
    before: Option<(u64, u64)>,
    limit: usize,
    narrow: &mut Vec<Condition>,
+   unwanted: impl Fn() -> bool,
 ) -> Result<Vec<(u64, u64, Option<Entry>)>, String> {
    let before = before.unwrap_or((u64::MAX, u64::MAX));
    if !ENABLED.get() {
@@ -384,6 +390,7 @@ pub(super) async fn page(
    let generation = PENDING.with_borrow(|p| p.generation);
    let asked = u64::try_from(limit).unwrap_or(u64::MAX);
    let mut limit = asked;
+   let mut failed = 0;
    // Large entries can pass the host's limit on one result, and a narrowed
    // query that reads far to fill its page can pass the time limit.
    let found = loop {
@@ -392,14 +399,21 @@ pub(super) async fn page(
       args.extend(narrowed.map(|arg| Value::Text(arg.clone())));
       args.push(number(limit));
       match database::query(older(narrow), args).await {
-         Err(_) if limit > 1 => limit /= 2,
-         // However small the page, a search that matches little reads the whole
-         // log. Without narrowing, every row read counts toward the page.
-         Err(_) if !narrow.is_empty() => {
-            narrow.clear();
-            limit = asked;
+         Ok(found) => break found,
+         Err(err) if unwanted() => return Err(err),
+         Err(err) => {
+            failed += 1;
+            match retry(limit, failed, !narrow.is_empty()) {
+               Retry::Smaller => limit /= 2,
+               // Every row read then counts toward the page.
+               Retry::Unnarrowed => {
+                  narrow.clear();
+                  limit = asked;
+                  failed = 0;
+               },
+               Retry::GiveUp => return Err(err),
+            }
          },
-         other => break other?,
       }
    };
    if PENDING.with_borrow(|p| p.generation != generation)

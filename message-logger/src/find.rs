@@ -246,8 +246,9 @@ pub(super) fn names_channels(params: &Params) -> bool {
 }
 
 /// The names of the channels in Discord's cache, by ID. Threads and DMs have
-/// none there.
-pub(super) async fn channel_names() -> HashMap<u64, String> {
+/// none there. A read that fails partway is an error, since a name it missed
+/// would look like a channel with no messages.
+pub(super) async fn channel_names() -> Result<HashMap<u64, String>, String> {
    /// The most rows the host returns at once. It drops the rest silently, and
    /// an account in many servers has more channels than that.
    const MOST: usize = 10_000;
@@ -258,16 +259,19 @@ pub(super) async fn channel_names() -> HashMap<u64, String> {
          "SELECT k, json_extract(CAST(v AS TEXT), '$.name') FROM channels WHERE k > ? ORDER BY k \
           LIMIT {MOST}"
       );
-      let found = rows(query, vec![after]).await;
+      let found = sql(query, vec![after])
+         .await
+         .map_err(|err| format!("reading channel names: {err:?}"))?
+         .rows;
       names.extend(found.iter().filter_map(|row| {
          let id = cell_text(row.first())?.split_once(':')?.1.parse().ok()?;
          Some((id, cell_text(row.get(1))?))
       }));
       if found.len() < MOST {
-         return names;
+         return Ok(names);
       }
       let Some(last) = found.last().and_then(|row| cell_text(row.first())) else {
-         return names;
+         return Ok(names);
       };
       after = last;
    }

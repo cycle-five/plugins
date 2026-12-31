@@ -23,9 +23,11 @@ use message_search::{
 /// Milliseconds from the Unix epoch to 2015, where snowflake time starts.
 const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 
-/// The most values the conditions bind between them. The host's SQLite takes
-/// 1024, but refuses an expression more than 100 deep, which a long chain of
-/// `AND` or `OR` is, and every `LIKE` is one more pass over each row.
+/// The most values the `LIKE` patterns and time ranges bind between them.
+/// Channel IDs have [`MOST_CHANNELS`] of their own, and the fixed pattern for
+/// too many roles is one value more. The host's SQLite takes 1024, but refuses
+/// an expression more than 100 deep, which a long chain of `AND` or `OR` is,
+/// and every `LIKE` is one more pass over each row.
 const MOST_VALUES: usize = 48;
 
 /// The most channel IDs one condition lists. `IN` looks a value up instead of
@@ -56,10 +58,16 @@ pub fn narrowing(params: &Params, channels: &HashMap<u64, String>) -> Vec<Condit
    for group in params.required() {
       if group.iter().all(|text| text.len() <= LONGEST_PATTERN) {
          // Only letters and digits, so nothing needs escaping.
-         found.any_like(group.iter().map(|text| format!("%{text}%")).collect());
+         found.any_like(patterns(&group));
       }
    }
+   found.unlisted_roles(params);
    found.conditions
+}
+
+/// `LIKE` patterns for entries holding any of `texts`.
+fn patterns(texts: &[String]) -> Vec<String> {
+   texts.iter().map(|text| format!("%{text}%")).collect()
 }
 
 /// The conditions built so far.
@@ -135,6 +143,40 @@ impl Narrowing {
       }
       for also in &params.also {
          self.clause(also, channels);
+      }
+   }
+
+   /// "My roles" can be more than can be listed, in an account in many
+   /// servers. Where a clause asks for roles and its list was left out, this
+   /// asks for a message that mentions any role at all.
+   fn unlisted_roles(&mut self, params: &Params) {
+      let mut roles = Vec::new();
+      let only_roles = params.mentions.iter().all(|mention| {
+         match mention {
+            Mention::Roles(ids) => {
+               roles.extend(ids.iter().map(u64::to_string));
+               true
+            },
+            _ => false,
+         }
+      });
+      let listed = patterns(&roles);
+      if only_roles
+         && !roles.is_empty()
+         && !self
+            .conditions
+            .iter()
+            .any(|condition| condition.args == listed)
+      {
+         // The list in the saved message, which is JSON inside the entry's
+         // JSON: after `[` comes the `\` of a string's quote, or a digit, but
+         // not the `]` of an empty list.
+         self.add("entry GLOB ?".to_owned(), vec![
+            r#"*mention_roles\":[[][\0-9]*"#.to_owned(),
+         ]);
+      }
+      for also in &params.also {
+         self.unlisted_roles(also);
       }
    }
 
@@ -255,5 +297,29 @@ pub fn media(content_type: Option<&str>, filename: &str) -> Option<Has> {
       "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" => Some(Has::Video),
       "mp3" | "ogg" | "opus" | "wav" | "flac" | "m4a" | "aac" => Some(Has::Sound),
       _ => None,
+   }
+}
+
+/// What to do about a page of history that the database could not read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Retry {
+   /// Read half as many rows.
+   Smaller,
+   /// Drop the narrowing and read as many as were asked for.
+   Unnarrowed,
+   GiveUp,
+}
+
+/// `limit` rows were asked for, `failed` counts the failures in a row with this
+/// narrowing or without any, and `narrowed` says which.
+pub fn retry(limit: u64, failed: u32, narrowed: bool) -> Retry {
+   // A query that runs out of time looking for matches reads as far whatever
+   // its page, so halving twice is enough to tell that from too large a page.
+   if narrowed && (failed > 2 || limit <= 1) {
+      Retry::Unnarrowed
+   } else if limit > 1 {
+      Retry::Smaller
+   } else {
+      Retry::GiveUp
    }
 }
