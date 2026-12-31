@@ -1,6 +1,8 @@
 //! Disk history is independent of the bounded set of messages currently in
 //! memory.
 
+use std::iter;
+
 use sunbird::plugin::{
    database::{
       self,
@@ -16,6 +18,11 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
    account TEXT NOT NULL, id TEXT NOT NULL, channel TEXT, at INTEGER NOT NULL,
    deleted INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(account,id)
 ) WITHOUT ROWID";
+
+/// A write that changes nothing, to tell a database that takes no writes from a
+/// statement it refuses.
+const PROBE: &str = "DELETE FROM history WHERE 0";
+const RETRY_MS: u32 = 10_000;
 
 fn number(n: u64) -> Value {
    Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
@@ -382,11 +389,53 @@ pub(super) async fn deleted(channel: u64, low: Option<u64>, high: Option<u64>) {
    }
 }
 
+async fn write_one(statement: &Statement) -> Result<(), String> {
+   database::execute(statement.sql.clone(), statement.args.clone())
+      .await
+      .map(drop)
+}
+
+/// Writes `batch` in order. A statement the database refuses is dropped, so it
+/// cannot hold up later ones. When the database takes no writes at all, the
+/// unwritten statements go back in front of anything queued meanwhile, so a
+/// later erase still runs after them, and this returns `Err`.
+async fn commit(batch: Vec<Statement>) -> Result<(), String> {
+   if database::transaction(batch.clone()).await.is_ok() {
+      return Ok(());
+   }
+   let mut rest = batch.into_iter();
+   let mut refused = 0;
+   let mut result = Ok(());
+   while let Some(next) = rest.next() {
+      if write_one(&next).await.is_ok() {
+         continue;
+      }
+      if let Err(err) = write_one(&statement(PROBE, vec![])).await {
+         PENDING.with_borrow_mut(|p| {
+            p.commands.splice(..0, iter::once(next).chain(rest));
+         });
+         result = Err(err);
+         break;
+      }
+      // The lock that failed it may have lifted just before the probe.
+      if write_one(&next).await.is_err() {
+         refused += 1;
+      }
+   }
+   if refused > 0 {
+      write(
+         Level::Warn,
+         &format!("message history: the database refused {refused} writes"),
+      );
+   }
+   result
+}
+
 async fn drain() -> Result<(), String> {
    loop {
       let batch = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.commands));
       if !batch.is_empty() {
-         database::transaction(batch).await?;
+         commit(batch).await?;
          continue;
       }
       let Some(account) = STATE.with_borrow(|s| s.account) else {
@@ -428,12 +477,20 @@ async fn drain() -> Result<(), String> {
    Ok(())
 }
 
+/// Runs the queue until it is empty, however long the database is unavailable.
+/// `running` stays set meanwhile, so nothing starts a second writer.
 pub(super) async fn flush() {
-   if let Err(err) = drain().await {
-      write(Level::Warn, &format!("message history: {err}"));
-      if Options::load().toast_save_failed {
-         toast("Could not update message history");
+   let mut told = false;
+   while let Err(err) = drain().await {
+      // Once an outage, not once a try.
+      if !told {
+         told = true;
+         write(Level::Warn, &format!("message history: {err}"));
+         if Options::load().toast_save_failed {
+            toast("Could not update message history");
+         }
       }
+      sleep(RETRY_MS).await;
    }
    PENDING.with_borrow_mut(|p| p.running = false);
 }
