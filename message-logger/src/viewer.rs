@@ -117,7 +117,7 @@ thread_local! {
    static VIEWER: RefCell<Option<Viewer>> = const { RefCell::new(None) };
    /// Counts closes, so a read can tell that its dialog is no longer wanted.
    static CLOSES: Flag<u64> = const { Flag::new(0) };
-   /// The number of the last search, never reused by a later dialog.
+   /// The last number given to a search or a dialog's first page.
    static SEARCHES: Flag<u64> = const { Flag::new(0) };
    /// Channel names, once a search of this dialog has needed them.
    static CHANNELS: RefCell<Option<Rc<HashMap<u64, String>>>> = const { RefCell::new(None) };
@@ -343,12 +343,19 @@ pub(super) async fn picked(value: &str) {
    }
 }
 
+/// A number no search or dialog has had, so that a read for one is never taken
+/// for another's.
+fn next_number() -> u64 {
+   let number = SEARCHES.get().wrapping_add(1);
+   SEARCHES.set(number);
+   number
+}
+
 /// Records a `change` to what is searched for and numbers the search for it,
 /// which outdates every earlier one. `None` without an open log.
 fn ask(change: impl FnOnce(&mut Viewer)) -> Option<u64> {
    read_account();
-   let number = SEARCHES.get().wrapping_add(1);
-   SEARCHES.set(number);
+   let number = next_number();
    VIEWER.with_borrow_mut(|viewer| {
       let viewer = viewer.as_mut()?;
       change(viewer);
@@ -613,6 +620,7 @@ fn show((entries, next): Page) -> Result<Viewer, UiError> {
       &root,
       None,
    )?;
+   let number = next_number();
    Ok(Viewer {
       _dialog: dialog,
       root,
@@ -622,8 +630,8 @@ fn show((entries, next): Page) -> Result<Viewer, UiError> {
       list,
       text: String::new(),
       menu: Menu::default(),
-      latest: 0,
-      shown: 0,
+      latest: number,
+      shown: number,
       params: Rc::default(),
       more,
       loading: false,
