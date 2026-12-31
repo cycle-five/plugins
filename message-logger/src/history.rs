@@ -28,8 +28,17 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
 /// Wait before trying a failed write again.
 const RETRY_MS: u32 = 10_000;
 
-/// Deletes rows older than its argument, whether by age or once archived.
-const EXPIRE: &str = "DELETE FROM history WHERE at < ?";
+/// Deletes rows older than `?1`, whether by age or once archived, but stops at
+/// the `?2`th oldest row. One statement for all of a large history would pass
+/// the host's time limit every time it was tried.
+const EXPIRE: &str = "DELETE FROM history WHERE at < min(?1, coalesce((SELECT at+1 FROM history \
+                      ORDER BY at LIMIT 1 OFFSET ?2), ?1))";
+
+/// How many rows [`expire`] first tries to delete at once.
+const BATCH: u64 = 5000;
+
+/// The batch below which [`expire`] gives up instead of halving again.
+const SMALLEST_BATCH: u64 = 100;
 
 /// A SQLite integer, clamped to what one holds.
 pub(super) fn number(n: u64) -> Value {
@@ -174,6 +183,10 @@ struct Pending {
    /// History past the days to keep is to be archived or deleted. Which of
    /// the two is settled when it runs, as the settings may change meanwhile.
    aged:       bool,
+   /// Rows older than this are in an archive and still to be deleted.
+   /// [`drain`] does that before anything else: a row written back with an old
+   /// time between two batches would be deleted with text no archive has.
+   archived:   Option<u64>,
    /// An export was asked for.
    export:     bool,
    /// No rotation before this time (ms), set when one fails.
@@ -269,6 +282,8 @@ pub(super) fn clear() {
       pending.dirty.clear();
       pending.reads.clear();
       pending.commands.clear();
+      // The erase takes those rows too, and must not wait for them.
+      pending.archived = None;
       pending
          .commands
          .push(statement("DELETE FROM history", vec![]));
@@ -608,35 +623,53 @@ async fn rotation_due(options: &Options) -> Result<Option<u64>, String> {
    ))
 }
 
-/// Archives old history, then deletes what was archived. A failed archive
-/// deletes nothing and waits a day, since every try can leave a folder behind.
-/// `Err` means the delete after a good archive is still queued.
-async fn rotate_old(options: &Options) -> Result<(), String> {
+/// Deletes the rows older than `before`, a batch at a time, for as long as
+/// `wanted` says so. A batch that fails is tried again at half the size.
+async fn expire(before: u64, wanted: impl Fn() -> bool) -> Result<(), String> {
+   let mut batch = BATCH;
+   while wanted() {
+      match database::execute(EXPIRE.into(), vec![number(before), number(batch)]).await {
+         Ok(0) => break,
+         Ok(_) => {},
+         Err(err) => {
+            batch /= 2;
+            if batch < SMALLEST_BATCH {
+               return Err(err);
+            }
+         },
+      }
+   }
+   Ok(())
+}
+
+/// Archives old history and leaves what was archived for [`drain`] to delete. A
+/// failed archive deletes nothing and waits a day, since every try can leave a
+/// folder behind.
+async fn rotate_old(options: &Options) {
    if now() < PENDING.with_borrow(|p| p.retry_at) {
-      return Ok(());
+      return;
    }
    let before = match rotation_due(options).await {
       Ok(Some(before)) => before,
-      Ok(None) => return Ok(()),
+      Ok(None) => return,
       // Nothing was tried, so the next check need not wait.
       Err(err) => {
          write(
             Level::Warn,
             &format!("checking for history to archive: {err}"),
          );
-         return Ok(());
+         return;
       },
    };
    match archive::write(Some(before)).await {
-      Ok(Some(_)) => commit(vec![statement(EXPIRE, vec![number(before)])]).await,
-      Ok(None) => Ok(()),
+      Ok(Some(_)) => PENDING.with_borrow_mut(|p| p.archived = Some(before)),
+      Ok(None) => {},
       Err(err) => {
          PENDING.with_borrow_mut(|p| p.retry_at = now() + DAY);
          write(Level::Warn, &format!("archiving message history: {err}"));
          if options.toast_save_failed {
             toast("Could not archive old message history");
          }
-         Ok(())
       },
    }
 }
@@ -650,22 +683,25 @@ async fn age_out() -> Result<(), String> {
       return Ok(());
    }
    if archiving(&options) {
-      return rotate_old(&options).await;
+      rotate_old(&options).await;
+      return Ok(());
    }
    let oldest = dates::cutoff(now(), whole_days(options.days_to_keep));
-   if oldest > 0
-      && let Err(err) = database::execute(EXPIRE.into(), vec![number(oldest)]).await
-   {
-      PENDING.with_borrow_mut(|p| p.aged = true);
-      return Err(err);
-   }
-   Ok(())
+   // A change of setting partway, such as turning archiving on, stops it.
+   expire(oldest, || dates::settled(now(), AGE_SET.get()))
+      .await
+      .inspect_err(|_| PENDING.with_borrow_mut(|p| p.aged = true))
 }
 
-/// Carries out everything queued, writes first so that an export or an archive
-/// has every change made before it.
+/// Carries out everything queued: first the delete an archive left, then
+/// writes, so that an export or an archive has every change made before it.
 async fn drain() -> Result<(), String> {
    loop {
+      if let Some(before) = PENDING.with_borrow(|p| p.archived) {
+         expire(before, || true).await?;
+         PENDING.with_borrow_mut(|p| p.archived = None);
+         continue;
+      }
       let batch = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.commands));
       if !batch.is_empty() {
          commit(batch).await?;
