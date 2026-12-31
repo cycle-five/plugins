@@ -41,8 +41,18 @@ pub(super) fn close() {
    VIEWER.take();
 }
 
+/// Whether an item for `entry` would hold only its labels, as for a delete of a
+/// message this client never had.
+fn bare(entry: &Entry) -> bool {
+   entry.message.is_none()
+      && entry.content.trim().is_empty()
+      && entry.attachments.is_empty()
+      && entry.changes.is_empty()
+}
+
 /// Up to [`SHOWN`] entries to show from `before` on, and where the next page
-/// starts if any are left. Unreadable and ignored entries are passed over.
+/// starts if any are left. Unreadable, ignored and bare entries are passed
+/// over.
 async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), String> {
    let mut found = Vec::new();
    loop {
@@ -56,6 +66,7 @@ async fn load(mut before: Option<Key>) -> Result<(Vec<Entry>, Option<Key>), Stri
       for (at, id, entry) in rows {
          if let Some(entry) = entry
             && has_history(&entry)
+            && !bare(&entry)
             && !excluded_entry(&options, &entry, account)
          {
             if found.len() == SHOWN {
@@ -95,8 +106,14 @@ pub(super) async fn open() {
    };
    match show(&entries, next) {
       Ok(viewer) => VIEWER.set(Some(viewer)),
-      Err(err) => write(Level::Warn, &format!("message log: {err:?}")),
+      Err(err) => draw_failed(&err),
    }
+}
+
+/// Answers a press whose items could not be drawn.
+fn draw_failed(err: &UiError) {
+   write(Level::Warn, &format!("message log: {err:?}"));
+   toast("Could not load message history");
 }
 
 /// Adds the next page to the open log.
@@ -110,7 +127,12 @@ pub(super) async fn more() {
    let Some(before) = before else {
       return;
    };
+   let closes = CLOSES.get();
    let page = read_page(Some(before)).await;
+   // The dialog open now, if any, is not the one this call was for.
+   if CLOSES.get() != closes {
+      return;
+   }
    VIEWER.with_borrow_mut(|viewer| {
       let Some(viewer) = viewer else {
          return;
@@ -119,12 +141,17 @@ pub(super) async fn more() {
       let Some((entries, next)) = page else {
          return;
       };
+      // On failure the button stays, to read the same page again.
+      let items = match items(&entries) {
+         Ok(items) => items,
+         Err(err) => return draw_failed(&err),
+      };
       let Some((button, _)) = viewer.more.take() else {
          return;
       };
       viewer.list.remove(&button);
-      if let Err(err) = append(&viewer.list, &entries) {
-         write(Level::Warn, &format!("message log: {err:?}"));
+      for item in items {
+         viewer.list.insert(&item, None);
       }
       viewer.more = next.map(|next| {
          viewer.list.insert(&button, None);
@@ -148,7 +175,9 @@ fn show(entries: &[Entry], next: Option<Key>) -> Result<Viewer, UiError> {
          None,
       );
    }
-   append(&list, entries)?;
+   for item in items(entries)? {
+      list.insert(&item, None);
+   }
    let more = match next {
       Some(next) => {
          let button = Node::create(
@@ -183,12 +212,10 @@ fn show(entries: &[Entry], next: Option<Key>) -> Result<Viewer, UiError> {
    })
 }
 
-/// Adds an item for each entry to the end of `list`.
-fn append(list: &Node, entries: &[Entry]) -> Result<(), UiError> {
-   for entry in entries {
-      list.insert(&item(entry)?, None);
-   }
-   Ok(())
+/// An item for each entry. All are built before any is shown, so a failure
+/// leaves the list as it was.
+fn items(entries: &[Entry]) -> Result<Vec<Node>, UiError> {
+   entries.iter().map(item).collect()
 }
 
 /// The name the message's saved copy gives its author.

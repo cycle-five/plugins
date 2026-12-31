@@ -340,7 +340,7 @@ pub(super) async fn page(
          };
          let id = id.parse().map_err(|_| "unreadable history row")?;
          let entry = match entry {
-            Value::Text(text) => Entry::parse(text),
+            Value::Text(text) => Entry::parse(text).map(|entry| usable(id, entry)),
             _ => None,
          };
          Ok((u64::try_from(*at).unwrap_or(0), id, entry))
@@ -360,10 +360,9 @@ pub(super) fn export() {
    queue(|pending| pending.export = true);
 }
 
-fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
-   if last_at(&row) < cutoff(options) || row.changes.iter().any(|c| c.at == 0) {
-      return false;
-   }
+/// A saved row made ready to use. `bot` comes from the snapshot where the row
+/// has none, and a snapshot that is not of this message and author is dropped.
+fn usable(id: u64, mut row: Entry) -> Entry {
    let snapshot = row.message.as_deref().and_then(json::Value::parse);
    row.bot = row
       .bot
@@ -383,6 +382,14 @@ fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
             && row.author.is_some()
       })
    });
+   row
+}
+
+fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
+   if last_at(&row) < cutoff(options) || row.changes.iter().any(|c| c.at == 0) {
+      return false;
+   }
+   row = usable(id, row);
    STATE.with_borrow_mut(|state| {
       if state.checked.contains(&id) || excluded_entry(options, &row, state.account) {
          return false;
