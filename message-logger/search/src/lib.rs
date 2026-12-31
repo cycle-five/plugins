@@ -1,9 +1,52 @@
 //! Search over Discord messages: messages and search parameters in, matching
 //! messages out.
 //!
-//! Describe what to look for with [`Params`]. Ask it about one [`Message`] with
-//! [`Params::matches`], or filter your own values with [`search`], telling it
-//! how each of them reads as a message.
+//! There are two ways to say what to look for, and both give [`Params`]:
+//!
+//! - [`parse`] reads terms as a person types them, such as `from:ada dinner`.
+//! - A program builds [`Params`] itself, from a menu or its own command
+//!   options.
+//!
+//! [`Params::and`] combines two, say a search box and a menu beside it. Then
+//! ask about one [`Message`] with [`Params::matches`], or filter your own
+//! values with [`search`], telling it how each of them reads as a message.
+//!
+//! Searching with typed text:
+//!
+//! ```
+//! use message_search::{
+//!    Message,
+//!    parse,
+//!    search,
+//! };
+//!
+//! let messages = [
+//!    Message {
+//!       id: 2,
+//!       texts: vec!["Dinner at eight?"],
+//!       ..Message::default()
+//!    },
+//!    Message {
+//!       id: 1,
+//!       texts: vec!["lunch"],
+//!       ..Message::default()
+//!    },
+//! ];
+//!
+//! // Nobody signed in, so "mentions:me" could not be used. Days are UTC ones.
+//! let (params, problems) = parse(r#""at eight" mentions:me"#, None, |_| 0);
+//! assert_eq!(
+//!    problems[0].to_string(),
+//!    "mentions:me needs a signed-in account"
+//! );
+//!
+//! let found: Vec<u64> = search(&messages, &params, |&message| message.clone())
+//!    .map(|message| message.id)
+//!    .collect();
+//! assert_eq!(found, [2]);
+//! ```
+//!
+//! Building the parameters, over your own type:
 //!
 //! ```
 //! use message_search::{
@@ -58,13 +101,15 @@
 //! ```
 //!
 //! This crate only decides what matches. Fetching, paging and ordering messages
-//! are the caller's job, as is knowing who "me" is.
+//! are the caller's job, as is knowing who is asking and what time zone they
+//! are in.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
 mod message;
 mod params;
+mod parse;
 
 pub use message::{
    Channel,
@@ -78,6 +123,11 @@ pub use params::{
    Mention,
    Name,
    Params,
+};
+pub use parse::{
+   Asker,
+   Problem,
+   parse,
 };
 
 /// The items that match `params`, in the order given. `read` says how an item
