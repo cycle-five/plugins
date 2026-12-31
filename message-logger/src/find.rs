@@ -200,7 +200,6 @@ fn texts(entry: &Entry) -> impl Iterator<Item = &str> {
 }
 
 /// Who is searching.
-#[expect(dead_code, reason = "read by the search box, which is not built yet")]
 pub(super) struct Me {
    pub(super) asker:       Asker,
    /// False when the roles could not be read, so that "my roles" can be said to
@@ -210,7 +209,6 @@ pub(super) struct Me {
 
 /// The signed-in account, with its roles in every server Discord's cache has it
 /// in.
-#[expect(dead_code, reason = "called by the search box, which is not built yet")]
 pub(super) async fn asker() -> Option<Me> {
    let id = STATE.with_borrow(|state| state.account)?;
    // Member rows are keyed by server and user.

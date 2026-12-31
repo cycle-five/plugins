@@ -38,6 +38,7 @@ mod archive;
 mod dates;
 mod find;
 mod history;
+mod items;
 mod markup;
 mod searchable;
 mod text;
@@ -377,6 +378,10 @@ enum Hook {
    Logs,
    /// The log's "Load more" button.
    LogsMore,
+   /// The log's search box.
+   LogsSearch,
+   /// The menu beside it.
+   LogsFilter,
 }
 
 /// The choices of the "Delete style" setting.
@@ -2443,6 +2448,9 @@ impl Plugin for MessageLogger {
          (Hook::HistoryTabs, UiEvent::Dismissed) => DIALOG.set(None),
          (Hook::Logs, UiEvent::Dismissed) => viewer::close(),
          (Hook::LogsMore, UiEvent::Press) => viewer::more().await,
+         (Hook::LogsSearch, UiEvent::Input(text)) => viewer::typed(text).await,
+         (Hook::LogsSearch, UiEvent::Submit(text)) => viewer::entered(text).await,
+         (Hook::LogsFilter, UiEvent::Input(value)) => viewer::picked(&value).await,
          _ => {},
       }
    }
