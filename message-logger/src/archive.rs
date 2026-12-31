@@ -19,8 +19,9 @@ use super::{
 /// Rows asked for at once, fewer while a read of that many fails.
 const PAGE: u64 = 200;
 
-/// SQLite builds each line, so a row whose entry no longer parses is written
-/// too. `+at` keeps the age index from replacing the walk in key order.
+/// One JSON line per row, after `(account, id)`. SQLite builds it, so a row
+/// whose entry no longer parses is written too. `+at` keeps the age index from
+/// replacing the walk in key order.
 const LINES: &str = "SELECT account, id, json_object(
       'account', ltrim(account,'0'), 'id', ltrim(id,'0'), 'channel', ltrim(channel,'0'),
       'at', at, 'time', strftime('%Y-%m-%dT%H:%M:%SZ', at/1000, 'unixepoch'),

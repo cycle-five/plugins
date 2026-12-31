@@ -1,5 +1,10 @@
-//! Disk history is independent of the bounded set of messages currently in
-//! memory.
+//! The database of deleted and edited messages, which keeps more than the
+//! bounded set held in memory.
+//!
+//! One table, keyed by account and message ID, holds each entry as JSON. After
+//! [`init`] every write goes through one queue that [`flush`] runs, so writes
+//! keep their order, a failed one can be retried, and an export or archive sees
+//! all changes made before it. A caller with a change only marks it.
 
 use std::iter;
 
@@ -14,24 +19,30 @@ use sunbird::plugin::{
 
 use super::*;
 
+/// `at` is [`last_at`], what rows expire by. IDs are text from [`key`].
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
    account TEXT NOT NULL, id TEXT NOT NULL, channel TEXT, at INTEGER NOT NULL,
    deleted INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(account,id)
 ) WITHOUT ROWID";
 
+/// Wait before trying a failed write again.
 const RETRY_MS: u32 = 10_000;
 
+/// Deletes rows older than its argument, whether by age or once archived.
 const EXPIRE: &str = "DELETE FROM history WHERE at < ?";
 
+/// A SQLite integer, clamped to what one holds.
 pub(super) fn number(n: u64) -> Value {
    Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-// Fixed width so ranges sort by unsigned snowflake even above i64::MAX.
+/// An ID as the table stores it. Fixed width, so ranges sort by unsigned
+/// snowflake even above `i64::MAX`.
 fn key(id: u64) -> Value {
    Value::Text(format!("{id:020}"))
 }
 
+/// A statement for the queue.
 fn statement(sql: &str, args: Vec<Value>) -> Statement {
    Statement {
       sql: sql.to_owned(),
@@ -39,6 +50,7 @@ fn statement(sql: &str, args: Vec<Value>) -> Statement {
    }
 }
 
+/// Writes one entry. `keep_saved` leaves an existing row as it is.
 fn put(account: u64, id: u64, entry: &Entry, keep_saved: bool) -> Statement {
    let conflict = if keep_saved { "IGNORE" } else { "REPLACE" };
    statement(
@@ -57,6 +69,7 @@ fn put(account: u64, id: u64, entry: &Entry, keep_saved: bool) -> Statement {
    )
 }
 
+/// The storage keys where earlier versions kept history, with their accounts.
 fn legacy_keys() -> impl Iterator<Item = (String, u64)> {
    storage::keys().into_iter().filter_map(|name| {
       let account = name.strip_prefix(SAVED)?.parse().ok()?;
@@ -64,6 +77,8 @@ fn legacy_keys() -> impl Iterator<Item = (String, u64)> {
    })
 }
 
+/// Imports one account's history from storage into the database, then removes
+/// it from storage. Nothing is removed unless every message reads completely.
 async fn migrate(name: &str, account: u64) -> Result<(), String> {
    let text = storage::get(name).ok_or("could not read saved history")?;
    let list = json::Value::parse(&text)
@@ -103,6 +118,8 @@ async fn migrate(name: &str, account: u64) -> Result<(), String> {
    Ok(())
 }
 
+/// Creates the table. With saving on, imports old history and expires old rows;
+/// with it off, erases whatever is saved.
 pub(super) async fn init(options: &Options) -> Result<(), String> {
    database::transaction(vec![
       statement(SCHEMA, vec![]),
@@ -142,27 +159,38 @@ pub(super) async fn init(options: &Options) -> Result<(), String> {
    Ok(())
 }
 
+/// The write queue: what [`drain`] has left to do.
 #[derive(Default)]
 struct Pending {
-   // A read requested by several decorations only needs to run once.
+   /// Messages whose saved row is wanted. A read asked for by several
+   /// decorations runs once.
    reads:      HashSet<u64>,
+   /// Messages whose entry changed, to be written or deleted by [`collect`].
    dirty:      HashSet<u64>,
+   /// Statements ready to run, in order.
    commands:   Vec<Statement>,
+   /// Whether a writer is scheduled or at work.
    running:    bool,
+   /// Raised when rows are erased or the account switches, so a read begun
+   /// earlier is discarded.
    generation: u64,
    /// History past the days to keep is to be archived or deleted. Which of
    /// the two is settled when it runs, as the settings may change meanwhile.
    aged:       bool,
+   /// An export was asked for.
    export:     bool,
    /// No rotation before this time (ms), set when one fails.
    retry_at:   u64,
 }
 
 thread_local! {
+   /// "Keep history across restarts", as last applied.
    static ENABLED: Flag<bool> = const { Flag::new(false) };
+   /// The write queue.
    static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
 }
 
+/// Changes the queue and schedules the writer if none is running.
 fn queue(change: impl FnOnce(&mut Pending)) {
    PENDING.with_borrow_mut(|pending| {
       change(pending);
@@ -173,6 +201,7 @@ fn queue(change: impl FnOnce(&mut Pending)) {
    });
 }
 
+/// Message `id`'s entry changed and is to be saved.
 pub(super) fn changed(id: u64) {
    if ENABLED.get() {
       queue(|pending| {
@@ -181,6 +210,7 @@ pub(super) fn changed(id: u64) {
    }
 }
 
+/// Asks for message `id`'s saved row, unless already merged into memory.
 pub(super) fn request(id: u64) {
    if ENABLED.get() && STATE.with_borrow(|s| s.account.is_some() && !s.checked.contains(&id)) {
       queue(|pending| {
@@ -224,6 +254,8 @@ fn collect(pending: &mut Pending, leaving: bool) {
    });
 }
 
+/// Queues the leaving account's unsaved history and drops reads meant for it.
+/// Call before its state is thrown away.
 pub(super) fn switch_account() {
    PENDING.with_borrow_mut(|pending| {
       collect(pending, true);
@@ -232,6 +264,7 @@ pub(super) fn switch_account() {
    });
 }
 
+/// Erases every account's saved history, and anything queued for it.
 pub(super) fn clear() {
    queue(|pending| {
       pending.generation += 1;
@@ -247,6 +280,7 @@ pub(super) fn clear() {
    }
 }
 
+/// Erases the signed-in account's rows for one channel.
 pub(super) fn clear_chat(channel: u64) {
    if ENABLED.get()
       && let Some(account) = STATE.with_borrow(|s| s.account)
@@ -262,6 +296,8 @@ pub(super) fn clear_chat(channel: u64) {
    }
 }
 
+/// Applies the "Keep history across restarts" switch: on saves what memory
+/// holds, off erases.
 pub(super) fn enabled(on: bool) {
    ENABLED.set(on);
    if on {
@@ -385,6 +421,8 @@ fn usable(id: u64, mut row: Entry) -> Entry {
    row
 }
 
+/// Merges a saved row into memory, where the newer parts win, and marks it
+/// checked. Returns false if it is too old, ignored or already merged.
 fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
    if last_at(&row) < cutoff(options) || row.changes.iter().any(|c| c.at == 0) {
       return false;
@@ -423,6 +461,8 @@ fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
    })
 }
 
+/// Runs a query for `id, entry` rows and [`restore`]s them, unless the table or
+/// account changed meanwhile.
 async fn read(account: u64, sql: String, args: Vec<Value>) -> Result<(), String> {
    let generation = PENDING.with_borrow(|p| p.generation);
    let found = database::query(sql, args).await?;
@@ -448,6 +488,7 @@ async fn read(account: u64, sql: String, args: Vec<Value>) -> Result<(), String>
    Ok(())
 }
 
+/// Loads message `id`'s saved row now, for a dialog that needs it.
 pub(super) async fn load_one(id: u64) {
    if ENABLED.get()
       && let Some(account) = STATE.with_borrow(|s| s.account.filter(|_| !s.checked.contains(&id)))
@@ -459,6 +500,8 @@ pub(super) async fn load_one(id: u64) {
    }
 }
 
+/// Loads up to 100 saved deleted messages of `channel` with IDs between `low`
+/// and `high`, both excluded.
 pub(super) async fn deleted(channel: u64, low: Option<u64>, high: Option<u64>) {
    if ENABLED.get()
       && let Some(account) = STATE.with_borrow(|s| s.account)
@@ -478,6 +521,7 @@ pub(super) async fn deleted(channel: u64, low: Option<u64>, high: Option<u64>) {
    }
 }
 
+/// Runs one statement.
 async fn write_one(statement: &Statement) -> Result<(), String> {
    database::execute(statement.sql.clone(), statement.args.clone())
       .await

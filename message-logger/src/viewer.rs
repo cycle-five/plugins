@@ -21,15 +21,19 @@ type Key = (u64, u64);
 
 /// The open dialog.
 struct Viewer {
+   /// Closes the dialog when dropped.
    _dialog: Mounted,
+   /// The scrolled items.
    list:    Node,
    /// The "Load more" button, and where it reads from, while older messages are
    /// left.
    more:    Option<(Node, Key)>,
+   /// A "Load more" is being read, so another press is ignored.
    loading: bool,
 }
 
 thread_local! {
+   /// The open log, if any.
    static VIEWER: RefCell<Option<Viewer>> = const { RefCell::new(None) };
    /// Counts closes, so a read can tell that its dialog is no longer wanted.
    static CLOSES: Flag<u64> = const { Flag::new(0) };
