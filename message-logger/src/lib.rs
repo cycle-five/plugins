@@ -266,25 +266,27 @@ struct Options {
       default = true
    )]
    block_silent:         bool,
+   /// Write expiring rows to a file before deleting them. See [`archiving`].
+   #[setting(
+      key = "archiveOld",
+      title = "Archive instead of deleting",
+      description = "Once saved history reaches twice the days to keep, move everything past \
+                     those days into a file in Sunbird's exports folder. Turning this off deletes \
+                     that history instead. Clearing saved history leaves the files. Needs history \
+                     kept across restarts. Desktop only",
+      default = false
+   )]
+   archive_old:          bool,
    /// Age in days at which saved rows expire, 0 for never. Read through
    /// [`whole_days`].
    #[setting(
       key = "daysToKeep",
       title = "Days to keep saved history",
-      description = "0 keeps saved history until you clear it",
+      description = "0 keeps saved history until you clear it. A change applies at the next start \
+                     or hourly check",
       default = 30.0
    )]
    days_to_keep:         f64,
-   /// Write expiring rows to a file before deleting them. See [`archiving`].
-   #[setting(
-      key = "archiveOld",
-      title = "Archive instead of deleting",
-      description = "Move history past the days to keep into Sunbird's exports folder, about \
-                     once every that many days. Clearing saved history leaves these files. \
-                     Desktop only",
-      default = false
-   )]
-   archive_old:          bool,
    /// Toast when a silent delete is blocked.
    #[setting(
       key = "toastSilentDelete",
@@ -305,7 +307,7 @@ struct Options {
    #[setting(
       key = "toastSaveFailed",
       title = "Notify when history can't be saved",
-      description = "Show a notice when changes to saved history can't be written",
+      description = "Show a notice when changes to saved history, or an archive, can't be written",
       default = true
    )]
    toast_save_failed:    bool,
@@ -736,7 +738,8 @@ fn slim_json(message: &Message, previous: Option<&str>) -> Option<String> {
 
    let json = message.json();
    let copy = if let Some(copy) = previous.and_then(Value::parse) {
-      // Gateway edits are partial. Keep the fields needed to restore the full message.
+      // Gateway edits are partial. Keep the fields needed to restore the full
+      // message.
       for (key, value) in json.entries() {
          copy.set(&key, &value.to_text());
       }
@@ -835,7 +838,9 @@ fn message_nonce(message: &Message) -> Option<u64> {
 /// Discord's default SilentDelete replacement: no visible text, only
 /// formatting, sent silently.
 fn placeholder(message: &Message) -> bool {
-   message.flags().contains(MessageFlags::SUPPRESS_NOTIFICATIONS)
+   message
+      .flags()
+      .contains(MessageFlags::SUPPRESS_NOTIFICATIONS)
       && message.content().is_some_and(|content| blank(&content))
 }
 
@@ -864,9 +869,7 @@ fn silent_original(channel: u64, nonce: u64) -> Option<u64> {
          .seen
          .get(&nonce)
          .filter(|entry| {
-            entry.channel == Some(channel)
-               && entry.message.is_some()
-               && entry.deleted_at.is_none()
+            entry.channel == Some(channel) && entry.message.is_some() && entry.deleted_at.is_none()
          })
          .map(|_| nonce)
    })
@@ -902,15 +905,6 @@ fn mark_silent(id: u64, channel: Option<u64>) -> bool {
       history::changed(id);
    }
    marked
-}
-
-/// The time before which history expires by age, 0 for never. Nothing does
-/// while archiving, so that old rows leave only through an archive.
-fn cutoff(options: &Options) -> u64 {
-   if archiving(options) {
-      return 0;
-   }
-   dates::cutoff(now(), whole_days(options.days_to_keep))
 }
 
 /// Records the signed-in account. A change drops everything held for the last
@@ -1209,15 +1203,19 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
 /// without them passing through this plugin.
 async fn cached(id: u64, channel: Option<u64>) -> Option<Entry> {
    let (query, key) = match channel {
-      Some(channel) => (
-         "SELECT CAST(v AS TEXT) FROM messages WHERE k = ? LIMIT 1",
-         format!("{channel:020}:{id:020}"),
-      ),
-      None => (
-         "SELECT CAST(v AS TEXT) FROM messages WHERE k = (SELECT k FROM messages WHERE k GLOB ? \
-          LIMIT 1)",
-         format!("*:{id:020}"),
-      ),
+      Some(channel) => {
+         (
+            "SELECT CAST(v AS TEXT) FROM messages WHERE k = ? LIMIT 1",
+            format!("{channel:020}:{id:020}"),
+         )
+      },
+      None => {
+         (
+            "SELECT CAST(v AS TEXT) FROM messages WHERE k = (SELECT k FROM messages WHERE k GLOB \
+             ? LIMIT 1)",
+            format!("*:{id:020}"),
+         )
+      },
    };
    let rows = sql(query.to_owned(), vec![key])
       .await
@@ -1349,16 +1347,13 @@ async fn fill_deleted(id: u64) {
 /// the server.
 fn unmark_deleted(id: u64) {
    let unmarked = STATE.with_borrow_mut(|state| {
-      state
-         .seen
-         .get_mut(&id)
-         .is_some_and(|entry| {
-            let was = entry.deleted_at.take().is_some();
-            if was {
-               entry.silent_at = None;
-            }
-            was
-         })
+      state.seen.get_mut(&id).is_some_and(|entry| {
+         let was = entry.deleted_at.take().is_some();
+         if was {
+            entry.silent_at = None;
+         }
+         was
+      })
    });
    if !unmarked {
       return;
@@ -1462,7 +1457,8 @@ fn take_down(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
 enum Forgotten {
    /// No history to drop.
    Nothing,
-   /// Still on the server, so its text stays for the next edit to be logged against.
+   /// Still on the server, so its text stays for the next edit to be logged
+   /// against.
    Live,
    /// The entry is gone, and these say where the message was.
    Deleted {
@@ -1543,8 +1539,13 @@ fn conditional(label: &str, icon: Option<Icon>, danger: bool) -> MessageAction {
 /// Adds a message menu row, None where the client has no such menu.
 fn add_menu_row(tag: Hook, label: &str, icon: Option<Icon>, danger: bool) -> Option<Action> {
    add_message_action(tag.into(), &conditional(label, icon, danger))
-   .inspect_err(|err| write(Level::Warn, &format!("message menu is unavailable ({err:?})")))
-   .ok()
+      .inspect_err(|err| {
+         write(
+            Level::Warn,
+            &format!("message menu is unavailable ({err:?})"),
+         )
+      })
+      .ok()
 }
 
 /// The kept deleted messages that belong in `page`, a fetch of the channel's
@@ -1825,7 +1826,13 @@ impl Plugin for MessageLogger {
             };
             // `own` already passed above.
             if old.as_ref().is_some_and(|entry| {
-               excluded(&options, entry.author, entry.channel, entry.guild, entry.bot)
+               excluded(
+                  &options,
+                  entry.author,
+                  entry.channel,
+                  entry.guild,
+                  entry.bot,
+               )
             }) {
                return Verdict::Keep;
             }
@@ -2031,7 +2038,7 @@ impl Plugin for MessageLogger {
                         color,
                         icons: Vec::new(),
                      }],
-                     tint: None,
+                     tint:   None,
                   });
                }
                let guild = entry.guild;
@@ -2175,14 +2182,19 @@ impl Plugin for MessageLogger {
                }
                if ignored(&options, &message) {
                   STATE.with_borrow_mut(|state| state.record_ignored(&message));
-               } else if remember(&message, &options) && let Some(id) = message.id() {
+               } else if remember(&message, &options)
+                  && let Some(id) = message.id()
+               {
                   history::changed(id);
                }
             }
             let page = list.items();
             if page.iter().any(|item| {
                item.get("id").and_then(|id| id.unsigned()).is_none()
-                  || item.get("content").and_then(|content| content.text()).is_none()
+                  || item
+                     .get("content")
+                     .and_then(|content| content.text())
+                     .is_none()
             }) {
                return None;
             }
@@ -2326,7 +2338,10 @@ impl Plugin for MessageLogger {
       }
       let Some(restored) = STATE
          .with_borrow(|state| {
-            let entry = state.seen.get(&id).filter(|entry| entry.deleted_at.is_some())?;
+            let entry = state
+               .seen
+               .get(&id)
+               .filter(|entry| entry.deleted_at.is_some())?;
             (!excluded_entry(&options, entry, state.account))
                .then(|| entry.message.clone())
                .flatten()
@@ -2344,7 +2359,7 @@ impl Plugin for MessageLogger {
    async fn setting_changed(key: OptionsKey, settings: Options) {
       match key {
          OptionsKey::KeepAcrossRestarts => history::enabled(settings.keep_across_restarts),
-         OptionsKey::DaysToKeep | OptionsKey::ArchiveOld => history::prune(),
+         OptionsKey::DaysToKeep | OptionsKey::ArchiveOld => history::age_setting_changed(),
          OptionsKey::CollapseDeleted => refold(),
          OptionsKey::DeleteStyle
          | OptionsKey::KeepEdits

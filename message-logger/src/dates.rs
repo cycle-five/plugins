@@ -3,6 +3,17 @@
 /// Milliseconds in a day.
 pub const DAY: u64 = 86_400_000;
 
+/// How long after "Days to keep" or "Archive instead of deleting" changes
+/// before anything is aged out. Sunbird reports a number on every keystroke, so
+/// a value just set may be half typed.
+pub const SETTLE: u64 = 300_000;
+
+/// Whether those settings, last changed at `changed`, have stood long enough to
+/// act on.
+pub fn settled(now: u64, changed: Option<u64>) -> bool {
+   changed.is_none_or(|at| now.saturating_sub(at) >= SETTLE)
+}
+
 /// The "days to keep" setting as whole days, falling back to the default of 30
 /// when it is not a number.
 pub fn whole_days(setting: f64) -> u64 {
@@ -54,6 +65,16 @@ mod tests {
          [whole_days(30.9), whole_days(-1.0), whole_days(f64::NAN)],
          [30, 0, 30]
       );
+   }
+
+   #[test]
+   fn settings_settle_after_five_minutes() {
+      assert!(settled(0, None));
+      assert!(!settled(DAY, Some(DAY)));
+      assert!(!settled(DAY + SETTLE - 1, Some(DAY)));
+      assert!(settled(DAY + SETTLE, Some(DAY)));
+      // A clock set back does not count as time passed.
+      assert!(!settled(0, Some(DAY)));
    }
 
    #[test]

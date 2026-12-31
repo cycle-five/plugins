@@ -118,8 +118,8 @@ async fn migrate(name: &str, account: u64) -> Result<(), String> {
    Ok(())
 }
 
-/// Creates the table. With saving on, imports old history and expires old rows;
-/// with it off, erases whatever is saved.
+/// Creates the table. With saving on, imports old history and queues ageing out
+/// what is past the days to keep; with it off, erases whatever is saved.
 pub(super) async fn init(options: &Options) -> Result<(), String> {
    database::transaction(vec![
       statement(SCHEMA, vec![]),
@@ -146,10 +146,7 @@ pub(super) async fn init(options: &Options) -> Result<(), String> {
             }
          }
       }
-      database::execute(EXPIRE.into(), vec![number(cutoff(options))]).await?;
-      if archiving(options) {
-         prune();
-      }
+      prune();
    } else {
       database::execute("DELETE FROM history".into(), vec![]).await?;
       for (name, _) in legacy_keys() {
@@ -184,6 +181,8 @@ struct Pending {
 }
 
 thread_local! {
+   /// When "Days to keep" or "Archive instead of deleting" last changed.
+   static AGE_SET: Flag<Option<u64>> = const { Flag::new(None) };
    /// "Keep history across restarts", as last applied.
    static ENABLED: Flag<bool> = const { Flag::new(false) };
    /// The write queue.
@@ -229,15 +228,14 @@ fn collect(pending: &mut Pending, leaving: bool) {
       return;
    }
    let options = Options::load();
-   let oldest = cutoff(&options);
    STATE.with_borrow(|state| {
       let Some(account) = state.account else { return };
       pending.dirty.retain(|&id| {
-         let Some(entry) = state.seen.get(&id).filter(|entry| {
-            has_history(entry)
-               && last_at(entry) >= oldest
-               && !excluded_entry(&options, entry, state.account)
-         }) else {
+         let Some(entry) = state
+            .seen
+            .get(&id)
+            .filter(|entry| has_history(entry) && !excluded_entry(&options, entry, state.account))
+         else {
             pending.commands.push(statement(
                "DELETE FROM history WHERE account=? AND id=?",
                vec![key(account), key(id)],
@@ -384,6 +382,12 @@ pub(super) async fn page(
       .collect()
 }
 
+/// Notes a change to how old history may get, so that nothing is aged out by a
+/// value still being typed. The next start or hourly check applies it.
+pub(super) fn age_setting_changed() {
+   AGE_SET.set(Some(now()));
+}
+
 /// Queues dealing with history past the days to keep.
 pub(super) fn prune() {
    if ENABLED.get() {
@@ -422,9 +426,10 @@ fn usable(id: u64, mut row: Entry) -> Entry {
 }
 
 /// Merges a saved row into memory, where the newer parts win, and marks it
-/// checked. Returns false if it is too old, ignored or already merged.
+/// checked. Returns false if it has an undated change, is ignored or is already
+/// merged.
 fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
-   if last_at(&row) < cutoff(options) || row.changes.iter().any(|c| c.at == 0) {
+   if row.changes.iter().any(|c| c.at == 0) {
       return false;
    }
    row = usable(id, row);
@@ -637,16 +642,17 @@ async fn rotate_old(options: &Options) -> Result<(), String> {
 }
 
 /// Archives or deletes history past the days to keep, as the settings now say.
-/// A failed delete stays asked for.
+/// Nothing else expires rows by age. Does nothing shortly after either setting
+/// changed. A failed delete stays asked for.
 async fn age_out() -> Result<(), String> {
    let options = Options::load();
-   if !ENABLED.get() {
+   if !ENABLED.get() || !dates::settled(now(), AGE_SET.get()) {
       return Ok(());
    }
    if archiving(&options) {
       return rotate_old(&options).await;
    }
-   let oldest = cutoff(&options);
+   let oldest = dates::cutoff(now(), whole_days(options.days_to_keep));
    if oldest > 0
       && let Err(err) = database::execute(EXPIRE.into(), vec![number(oldest)]).await
    {
