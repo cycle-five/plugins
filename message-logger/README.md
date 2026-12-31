@@ -2,7 +2,8 @@
 
 A [Sunbird](https://github.com/sunbird-tools/sunbird) plugin that keeps the messages Discord would
 take away. Deleted messages stay in chat, marked, and edited messages keep their earlier versions.
-You can browse them in a log, save them across restarts, export them and archive old ones.
+You can browse and search them in a log, save them across restarts, export them and archive old
+ones.
 
 ## What it keeps
 
@@ -57,11 +58,67 @@ The ignore settings also hide what was already kept. They do not filter exports 
 
 Below the settings are three buttons:
 
-- **Open message logs**: deleted and edited messages, newest first, 25 at a time. It shows the
-  signed-in account and follows the ignore settings. It reads the saved history, or what is in
-  memory while saving is off, and leaves out deletes of messages whose content it never got.
+- **Open message logs**: deleted and edited messages, newest delete or edit first, 25 at a time,
+  with "Load more" for older ones. It shows the signed-in account and follows the ignore settings.
+  It reads the saved history, or what is in memory while saving is off, and leaves out deletes of
+  messages whose content it never got. It has a search box and a menu, described in
+  [Search](#search).
 - **Export history**: writes everything saved to a new folder and opens it. Desktop only.
 - **Clear saved history**: see [Clearing](#clearing).
+
+## Search
+
+The log has a search box and, beside it, a menu: Everything, Mentions me, Mentions my roles or
+Mentions @everyone. A message must match both. The box searches about a third of a second after you
+stop typing.
+
+| Term | Finds messages |
+|---|---|
+| `dinner` | With the word in the text or an earlier version, also inside a longer word |
+| `"at eight"` | With the exact phrase |
+| `from:ada` | Whose author's username or display name contains it, or has that ID |
+| `in:general` | In a channel whose name contains it, or has that ID |
+| `mentions:ada` | Mentioning someone whose username or display name contains it, or has that ID |
+| `mentions:me` | Mentioning you, including a reply that pinged you |
+| `mentions:roles` | Mentioning any of your roles |
+| `mentions:everyone`, `mentions:here` | Mentioning @everyone or @here |
+| `has:link` | With a `link`, `embed`, `file`, `image`, `video`, `sound` or `sticker` |
+| `is:deleted`, `is:edited`, `is:silent` | Deleted, edited or silently deleted |
+| `before:2026-12-25` | Sent before that day |
+| `after:2026-12-25` | Sent after that day |
+| `during:2026-12-25` | Sent on that day |
+
+Case does not matter. Different terms must all match. The same term twice means either, so
+`from:ada from:bob` finds both, but every word and every date term must hold.
+
+- Put names with spaces in quotes: `from:"Ada L"`. Curly quotes work too.
+- `@` or `#` before a name is dropped: `from:@ada` and `in:#general` work. Inside quotes it stays.
+- A pasted mention such as `<@100000000000000001>` or `<#300000000000000003>` stands for that ID,
+  and `mentions:<@&500000000000000005>` for that role. After `from:`, `in:` or `mentions:`, a plain
+  number is tried as an ID and as a name.
+- `mentions:"me"`, in quotes, means someone whose name contains "me".
+- An unknown term, such as `note:this`, is searched as text.
+- A known term with a value it cannot use, such as `before:friday`, is left out and a note under the
+  box says why. So is `mentions:me` or `mentions:roles` while no account is signed in.
+- With nothing to show, the log says "No messages match". If your roles cannot be read, a search
+  for them shows nothing and says so.
+
+Limits:
+
+- `from:` and `mentions:` do not match server nicknames.
+- `in:` takes channel names from Discord's cache, which has none for threads and DMs. Find those by
+  ID.
+- "My roles" are the roles you have now, not the ones you had when the message was sent.
+- @here and @everyone cannot be told apart. Discord saves one flag for both.
+- A message without a saved copy of Discord's data has an author ID at most, and no mentions.
+- Text in embeds and attachment names is not searched.
+- Dates go by when the message was sent, in local time, not when it was deleted or edited.
+- Archived files are not searched. Search covers what the log shows.
+- Searches which must read everything, such as words with accented letters, are slower on a very
+  large log.
+
+The matching is a library of its own, [`search`](search), which a Rust program can use without the
+plugin.
 
 ## Where your messages are
 
@@ -168,11 +225,13 @@ reuses the space.
 
 ## Tests
 
-Unit tests cover the date, text and markup helpers. The repository's `.cargo/config.toml` builds for
-wasm, so run them from a directory outside it:
+Unit tests cover the date, text and markup helpers, what SQL may skip while searching, and the
+search library. The repository's `.cargo/config.toml` builds for wasm, so run them from a directory
+outside it:
 
 ```sh
-cargo +nightly-2026-11-20 test --locked --manifest-path <plugins>/Cargo.toml -p message-logger
+cargo +nightly-2026-11-20 test --locked --manifest-path <plugins>/Cargo.toml \
+  -p message-logger -p message-search
 ```
 
 Scenario tests run the built plugin in Sunbird's test harness, with no Discord running. They live in

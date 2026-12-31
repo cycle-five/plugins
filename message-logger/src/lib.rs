@@ -7,10 +7,15 @@
 //!   memory, and everything drawn in chat
 //! - `history`: the database and the single queue that writes to it
 //! - `archive`: writes saved rows to Sunbird's exports folder
-//! - `viewer`: the message log dialog
-//! - `find`: saved messages as the `message-search` library matches them
+//! - `viewer`: the message log dialog, with its search box and menu
+//! - `items`: how the log draws an entry
+//! - `find`: saved messages as the `message-search` library matches them, and
+//!   the roles and channel names a search takes
 //! - `dates`, `text`, `markup`, `searchable`: pure helpers, also compiled by
-//!   the host tests
+//!   the host tests. `searchable` says which saved rows SQL may skip, and what
+//!   counts as a link, an image and so on
+//! - `message-search`, a library in `search/`: reads typed terms and decides
+//!   what matches. It knows nothing of this plugin
 //!
 //! # How a message gets from the gateway to a file
 //!
@@ -33,6 +38,19 @@
 //! On the way back, saved rows are read when a message is drawn, when a page of
 //! channel history arrives (which gets its deleted messages merged back in) and
 //! when the message log is open.
+//!
+//! # How a search flows
+//!
+//! 1. Typing in the log's box, or picking from its menu, reaches `viewer`.
+//!    After typing it waits for a pause. It makes `Params` from the box, read by
+//!    `message_search::parse`, and from the menu.
+//! 2. `searchable::narrowing` turns the parameters into SQL conditions that
+//!    drop only rows which cannot match.
+//! 3. `history::page` reads saved rows newest first, or what is in memory while
+//!    saving is off.
+//! 4. `viewer` passes over ignored and bare entries. `find` reads each of the
+//!    rest as a `message_search::Message`, and `Params::matches` decides.
+//! 5. `items` draws what matched, 25 at a time.
 
 mod archive;
 mod dates;

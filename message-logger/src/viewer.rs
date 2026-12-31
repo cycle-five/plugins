@@ -79,8 +79,8 @@ impl Menu {
 
 /// The open dialog.
 ///
-/// A search is asked for by typing, Enter or a menu pick, and each gets a new
-/// number. Only the one numbered `latest` may still change what is on screen.
+/// A search is asked for by typing, Enter (which the host does not pass on) or
+/// a menu pick, and each gets a new number. Only the one numbered `latest` may still change what is on screen.
 struct Viewer {
    /// Closes the dialog when dropped.
    _dialog:   Mounted,
