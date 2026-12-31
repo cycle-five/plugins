@@ -3,6 +3,8 @@
 //! markers. Decorations draw one run of text, so this is the closest an earlier
 //! version gets to the message it was.
 
+use super::dates::civil;
+
 /// What a mention in a message points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mention {
@@ -367,24 +369,6 @@ const DAYS: [&str; 7] = [
    "Wednesday",
 ];
 
-/// Year, month (1 to 12) and day of `days` since 1970-01-01, after Howard
-/// Hinnant's `civil_from_days`.
-const fn civil(days: i64) -> (i64, usize, i64) {
-   let z = days + 719_468;
-   let era = z.div_euclid(146_097);
-   let doe = z.rem_euclid(146_097);
-   let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-   let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-   let mp = (5 * doy + 2) / 153;
-   let day = doy - (153 * mp + 2) / 5 + 1;
-   let month = if mp < 10 { mp + 3 } else { mp - 9 };
-   (
-      yoe + era * 400 + if month <= 2 { 1 } else { 0 },
-      month as usize,
-      day,
-   )
-}
-
 /// A `<t:secs:style>` timestamp in Discord's English formats. Plugins cannot
 /// read the local time zone, so dates and times are UTC and say so.
 fn timestamp(secs: i64, style: u8, now: u64) -> String {
@@ -394,7 +378,7 @@ fn timestamp(secs: i64, style: u8, now: u64) -> String {
    let days = secs.div_euclid(86_400);
    let of_day = secs.rem_euclid(86_400);
    let (year, month, day) = civil(days);
-   let month_name = MONTHS[month - 1];
+   let month_name = MONTHS[month as usize - 1];
    let weekday = DAYS[days.rem_euclid(7) as usize];
    let (hour, minute, second) = (of_day / 3600, of_day / 60 % 60, of_day % 60);
    match style {

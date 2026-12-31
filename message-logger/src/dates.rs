@@ -33,15 +33,15 @@ pub fn rotation(now: u64, days: u64, oldest: Option<u64>) -> Option<u64> {
 
 /// Year, month (1 to 12) and day of `days` since 1970-01-01, after Howard
 /// Hinnant's `civil_from_days`.
-pub fn civil(days: u64) -> (u64, u64, u64) {
+pub fn civil(days: i64) -> (i64, i64, i64) {
    let z = days + 719_468;
-   let (era, doe) = (z / 146_097, z % 146_097);
+   let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
    let mp = (5 * doy + 2) / 153;
    let day = doy - (153 * mp + 2) / 5 + 1;
    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-   (yoe + era * 400 + u64::from(month <= 2), month, day)
+   (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 #[cfg(test)]
@@ -76,6 +76,7 @@ mod tests {
 
    #[test]
    fn civil_dates() {
+      assert_eq!(civil(-1), (1969, 12, 31));
       assert_eq!(civil(0), (1970, 1, 1));
       assert_eq!(civil(19_782), (2024, 2, 29));
       assert_eq!(civil(20_818), (2026, 12, 31));

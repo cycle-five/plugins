@@ -809,7 +809,8 @@ fn when(at: u64) -> String {
       0 => format!("Today at {time}"),
       1 => format!("Yesterday at {time}"),
       _ => {
-         let (year, month, day) = civil(days(at));
+         // A u64 of milliseconds is far fewer days than i64 holds.
+         let (year, month, day) = civil(days(at) as i64);
          format!("{month:02}/{day:02}/{year} {time}")
       },
    }
@@ -1262,6 +1263,14 @@ fn redraw(id: impl Into<Option<u64>>) {
    }
 }
 
+#[derive(sunbird_sdk::ToJson)]
+struct DeleteEvent {
+   id:         String,
+   channel_id: String,
+   #[json(skip_if_none)]
+   guild_id:   Option<String>,
+}
+
 /// Takes a kept copy of a deleted message out of Phoenix's store. The plugin
 /// dropped the delete that would have done it, and a queued one reaches no
 /// plugin, so it is not kept again.
@@ -1269,8 +1278,12 @@ fn take_down(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
    let Some(channel) = channel else {
       return false;
    };
-   let guild = guild.map_or_else(String::new, |guild| format!(r#","guild_id":"{guild}""#));
-   let delete = format!(r#"{{"id":"{id}","channel_id":"{channel}"{guild}}}"#);
+   let delete = DeleteEvent {
+      id:         id.to_string(),
+      channel_id: channel.to_string(),
+      guild_id:   guild.map(|guild| guild.to_string()),
+   }
+   .to_json();
    let queued = enqueue(Event::MessageDelete.name(), &delete).is_ok();
    if !queued {
       write(Level::Warn, "Could not take down a kept message");
@@ -1359,10 +1372,6 @@ fn add_menu_row(tag: Hook, label: &str, icon: Option<Icon>, danger: bool) -> Opt
    .ok()
 }
 
-fn query_pairs(request: &DiscordRequest) -> Vec<(String, String)> {
-   request.query.clone()
-}
-
 async fn deleted_in(
    channel_id: u64,
    page: &[sunbird::plugin::json::Value],
@@ -1431,7 +1440,7 @@ async fn deleted_in(
                return false;
             }
             let at = **id;
-            (low.is_none() || at > low.unwrap()) && (high.is_none() || at < high.unwrap())
+            low.is_none_or(|low| at > low) && high.is_none_or(|high| at < high)
          })
          .filter_map(|(_, entry)| {
             entry
@@ -2012,7 +2021,7 @@ impl Plugin for MessageLogger {
                   .and_then(|path| path.split('/').nth(2))
                   .and_then(|text| text.parse::<u64>().ok())
             })?;
-            let kept = deleted_in(channel_id, &page, &query_pairs(&request)).await;
+            let kept = deleted_in(channel_id, &page, &request.query).await;
             if kept.is_empty() && !hidden {
                return None;
             }
