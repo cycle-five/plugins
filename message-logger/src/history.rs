@@ -21,7 +21,14 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
 
 const RETRY_MS: u32 = 10_000;
 
-fn number(n: u64) -> Value {
+/// Deletion by age, for when old history is not archived.
+const EXPIRE: &str = "DELETE FROM history WHERE at < ?";
+
+/// Deletion of rows just archived. The comment tells it apart from [`EXPIRE`],
+/// which is withdrawn while archiving.
+const ARCHIVED: &str = "DELETE FROM history WHERE at < ? -- archived";
+
+pub(super) fn number(n: u64) -> Value {
    Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
@@ -127,10 +134,10 @@ pub(super) async fn init(options: &Options) -> Result<(), String> {
             }
          }
       }
-      database::execute("DELETE FROM history WHERE at < ?".into(), vec![number(
-         cutoff(options),
-      )])
-      .await?;
+      database::execute(EXPIRE.into(), vec![number(cutoff(options))]).await?;
+      if archiving(options) {
+         rotate();
+      }
    } else {
       database::execute("DELETE FROM history".into(), vec![]).await?;
       for (name, _) in legacy_keys() {
@@ -148,6 +155,10 @@ struct Pending {
    commands:   Vec<Statement>,
    running:    bool,
    generation: u64,
+   rotate:     bool,
+   export:     bool,
+   /// No rotation before this time (ms), set when one fails.
+   retry_at:   u64,
 }
 
 thread_local! {
@@ -272,17 +283,34 @@ pub(super) fn enabled(on: bool) {
    }
 }
 
+/// Deals with history past the days to keep, by archiving or deleting it.
 pub(super) fn prune() {
-   let oldest = cutoff(&Options::load());
-   if ENABLED.get() && oldest > 0 {
+   if !ENABLED.get() {
+      return;
+   }
+   let options = Options::load();
+   if archiving(&options) {
+      rotate();
+      return;
+   }
+   let oldest = cutoff(&options);
+   if oldest > 0 {
       queue(|pending| {
          pending
             .commands
-            .push(statement("DELETE FROM history WHERE at < ?", vec![number(
-               oldest,
-            )]));
+            .push(statement(EXPIRE, vec![number(oldest)]));
       });
    }
+}
+
+/// Queues an archive of old history, which happens only once one is due.
+pub(super) fn rotate() {
+   queue(|pending| pending.rotate = true);
+}
+
+/// Queues an export of everything saved.
+pub(super) fn export() {
+   queue(|pending| pending.export = true);
 }
 
 fn restore(id: u64, mut row: Entry, options: &Options) -> bool {
@@ -444,11 +472,80 @@ async fn commit(batch: Vec<Statement>) -> Result<(), String> {
    result
 }
 
+/// Writes all saved history out and says how that went. A press is always
+/// answered, whatever the toast switches say.
+async fn export_saved() {
+   match archive::write(None).await {
+      Ok(Some((folder, rows))) => {
+         let noun = if rows == 1 { "message" } else { "messages" };
+         toast(&format!("Exported {rows} {noun}"));
+         if let Err(err) = folder.show().await {
+            write(Level::Warn, &format!("showing the export: {err:?}"));
+         }
+      },
+      Ok(None) => toast("No saved message history to export"),
+      Err(err) => {
+         write(Level::Warn, &format!("exporting message history: {err}"));
+         toast("Could not export message history");
+      },
+   }
+}
+
+/// Archives history past the days to keep if a rotation is due. Returns the
+/// time before which every row is now in an archive.
+async fn archive_due(options: &Options) -> Result<Option<u64>, String> {
+   let found = database::query("SELECT MIN(at) FROM history".into(), vec![]).await?;
+   let oldest = match found.rows.first().map(Vec::as_slice) {
+      Some([Value::Integer(at)]) => u64::try_from(*at).ok(),
+      _ => None,
+   };
+   let Some(before) = dates::rotation(now(), whole_days(options.days_to_keep), oldest) else {
+      return Ok(None);
+   };
+   Ok(archive::write(Some(before)).await?.map(|_| before))
+}
+
+/// Archives old history, then deletes what was archived. A failed archive
+/// deletes nothing and waits a day, since every try can leave a folder behind.
+/// `Err` means the delete after a good archive is still queued.
+async fn rotate_old() -> Result<(), String> {
+   let options = Options::load();
+   if !ENABLED.get() || !archiving(&options) || now() < PENDING.with_borrow(|p| p.retry_at) {
+      return Ok(());
+   }
+   match archive_due(&options).await {
+      Ok(Some(before)) => commit(vec![statement(ARCHIVED, vec![number(before)])]).await,
+      Ok(None) => Ok(()),
+      Err(err) => {
+         PENDING.with_borrow_mut(|p| p.retry_at = now() + DAY);
+         write(Level::Warn, &format!("archiving message history: {err}"));
+         if options.toast_save_failed {
+            toast("Could not archive old message history");
+         }
+         Ok(())
+      },
+   }
+}
+
 async fn drain() -> Result<(), String> {
    loop {
-      let batch = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.commands));
+      let mut batch = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.commands));
+      // An outage can hold a deletion by age until after archiving is turned
+      // on, when the rows it names are to be archived instead.
+      if !batch.is_empty() && archiving(&Options::load()) {
+         batch.retain(|command| command.sql != EXPIRE);
+      }
       if !batch.is_empty() {
          commit(batch).await?;
+         continue;
+      }
+      // Exporting goes first, so it includes what a rotation is about to move.
+      if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.export)) {
+         export_saved().await;
+         continue;
+      }
+      if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.rotate)) {
+         rotate_old().await?;
          continue;
       }
       let Some(account) = STATE.with_borrow(|s| s.account) else {
@@ -495,6 +592,10 @@ async fn drain() -> Result<(), String> {
 pub(super) async fn flush() {
    let mut told = false;
    while let Err(err) = drain().await {
+      // A press gets its answer now, not whenever the database comes back.
+      if PENDING.with_borrow_mut(|p| std::mem::take(&mut p.export)) {
+         toast("Could not export message history");
+      }
       // Once an outage, not once a try.
       if !told {
          told = true;

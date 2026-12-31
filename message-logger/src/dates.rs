@@ -26,8 +26,6 @@ pub fn cutoff(now: u64, days: u64) -> u64 {
 /// The cutoff to archive before, once the `oldest` row has passed twice the
 /// days kept. Waiting that long makes each archive cover a span of `days`
 /// rather than the few rows that expired since the last one.
-// The archive calls this; `expect` flags the attribute for removal once it does.
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn rotation(now: u64, days: u64, oldest: Option<u64>) -> Option<u64> {
    let due = cutoff(now, days.saturating_mul(2));
    oldest.filter(|&at| at < due).map(|_| cutoff(now, days))

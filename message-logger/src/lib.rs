@@ -1,3 +1,4 @@
+mod archive;
 mod dates;
 /// Plain text for hosts that cannot draw Discord markup themselves.
 mod markup;
@@ -106,6 +107,7 @@ use sunbird_sdk::{
 };
 
 use crate::{
+   archive::archiving,
    dates::{
       DAY,
       civil,
@@ -223,6 +225,15 @@ struct Options {
       default = 30.0
    )]
    days_to_keep:         f64,
+   #[setting(
+      key = "archiveOld",
+      title = "Archive instead of deleting",
+      description = "Move history past the days to keep into Sunbird's exports folder, about \
+                     once every that many days. Clearing saved history leaves these files. \
+                     Desktop only",
+      default = false
+   )]
+   archive_old:          bool,
    #[setting(
       key = "toastSilentDelete",
       title = "Notify about silent deletes",
@@ -741,7 +752,12 @@ fn mark_silent(id: u64, channel: Option<u64>) -> bool {
    marked
 }
 
+/// The time before which history expires by age, 0 for never. Nothing does
+/// while archiving, so that old rows leave only through an archive.
 fn cutoff(options: &Options) -> u64 {
+   if archiving(options) {
+      return 0;
+   }
    dates::cutoff(now(), whole_days(options.days_to_keep))
 }
 
@@ -1435,7 +1451,7 @@ fn newest_first(
 struct MessageLogger;
 
 #[sunbird_sdk::plugin(
-   grants: [rewrite, discord_write, database],
+   grants: [rewrite, discord_write, database, files],
    description: "Keeps deleted messages and edit history",
    version: "0.6.0",
    min_sunbird: "2026.12.23.1659",
@@ -2128,7 +2144,7 @@ impl Plugin for MessageLogger {
    async fn setting_changed(key: OptionsKey, settings: Options) {
       match key {
          OptionsKey::KeepAcrossRestarts => history::enabled(settings.keep_across_restarts),
-         OptionsKey::DaysToKeep => history::prune(),
+         OptionsKey::DaysToKeep | OptionsKey::ArchiveOld => history::prune(),
          OptionsKey::CollapseDeleted => refold(),
          OptionsKey::DeleteStyle
          | OptionsKey::KeepEdits
@@ -2143,8 +2159,11 @@ impl Plugin for MessageLogger {
    }
 
    async fn setting_pressed(key: String) {
-      if key == "clearSaved" {
-         clear_saved();
+      match key.as_str() {
+         "clearSaved" => clear_saved(),
+         "exportSaved" if desktop() => history::export(),
+         "exportSaved" => toast("Exporting works on desktop only"),
+         _ => {},
       }
    }
 
@@ -2485,6 +2504,11 @@ async fn resolve_names(id: u64) {
 
 fn define_settings() {
    let mut specs = Vec::from(Options::specs());
+   specs.push(button(
+      "exportSaved",
+      "Export history",
+      Some("Write all saved history to Sunbird's exports folder and open it. Desktop only"),
+   ));
    specs.push(button("clearSaved", "Clear saved history", None));
    sunbird::plugin::settings::define(&specs);
 }
