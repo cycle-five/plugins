@@ -16,6 +16,7 @@ use sunbird::plugin::{
 };
 
 use super::{
+   pace::Pace,
    searchable::{
       Condition,
       Retry,
@@ -359,13 +360,17 @@ fn older(narrow: &[Condition]) -> String {
 /// emptied if the database cannot manage it. `unwanted` says that nobody is
 /// waiting for the answer any more, so a failed query is not tried again.
 ///
-/// Fails if history is cleared or the account switched during the read.
+/// Pauses as `pace` says, and stops partway once `unwanted`. Fails then, and if
+/// saved history is cleared or the account switched during the read.
 pub(super) async fn page(
    before: Option<(u64, u64)>,
    limit: usize,
    narrow: &mut Vec<Condition>,
+   pace: &mut Pace,
    unwanted: impl Fn() -> bool,
 ) -> Result<Vec<(u64, u64, Option<Entry>)>, String> {
+   // Before anything is read, so that what memory holds is read as it is now.
+   pace.rest().await;
    let before = before.unwrap_or((u64::MAX, u64::MAX));
    if !ENABLED.get() {
       return Ok(STATE.with_borrow(|state| {
@@ -416,26 +421,31 @@ pub(super) async fn page(
          },
       }
    };
+   pace.paused();
+   // Parsing a full page takes long enough to need pauses of its own.
+   let mut rows = Vec::with_capacity(found.rows.len());
+   for row in &found.rows {
+      pace.rest().await;
+      if unwanted() {
+         return Err("nothing is waiting for this read".into());
+      }
+      let [Value::Integer(at), Value::Text(id), entry] = row.as_slice() else {
+         return Err("unreadable history row".to_owned());
+      };
+      let id = id.parse().map_err(|_| "unreadable history row")?;
+      let entry = match entry {
+         Value::Text(text) => Entry::parse(text).map(|entry| usable(id, entry)),
+         _ => None,
+      };
+      rows.push((u64::try_from(*at).unwrap_or(0), id, entry));
+   }
+   // After the last pause, since either can happen during one.
    if PENDING.with_borrow(|p| p.generation != generation)
       || STATE.with_borrow(|s| s.account != Some(account))
    {
       return Err("history changed while it was read".into());
    }
-   found
-      .rows
-      .iter()
-      .map(|row| {
-         let [Value::Integer(at), Value::Text(id), entry] = row.as_slice() else {
-            return Err("unreadable history row".to_owned());
-         };
-         let id = id.parse().map_err(|_| "unreadable history row")?;
-         let entry = match entry {
-            Value::Text(text) => Entry::parse(text).map(|entry| usable(id, entry)),
-            _ => None,
-         };
-         Ok((u64::try_from(*at).unwrap_or(0), id, entry))
-      })
-      .collect()
+   Ok(rows)
 }
 
 /// Notes a change to how old history may get, so that nothing is aged out by a

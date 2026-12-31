@@ -25,6 +25,7 @@ use super::{
       items,
       line,
    },
+   pace::Pace,
    searchable,
    *,
 };
@@ -230,8 +231,8 @@ fn bare(entry: &Entry) -> bool {
 
 /// Up to [`SHOWN`] entries matching `params` to show from `before` on, and
 /// where the next page starts if any are left. Unreadable, ignored and bare
-/// entries are passed over. Stops early, with a result nothing uses, once the
-/// result is no longer `wanted`.
+/// entries are passed over. Pauses every few milliseconds, and stops early,
+/// with a result nothing uses, once the result is no longer `wanted`.
 async fn load(
    mut before: Option<Key>,
    params: &Params,
@@ -242,8 +243,9 @@ async fn load(
    let mut found = Vec::new();
    // One more than is shown, to know whether anything is left.
    let mut size = SHOWN + 1;
+   let mut pace = Pace::new();
    loop {
-      let rows = history::page(before, size, &mut narrow, || !wanted()).await?;
+      let rows = history::page(before, size, &mut narrow, &mut pace, || !wanted()).await?;
       if rows.is_empty() || !wanted() {
          return Ok((found, None));
       }
@@ -251,6 +253,11 @@ async fn load(
       let account = STATE.with_borrow(|state| state.account);
       let held = found.len();
       for (at, id, entry) in rows {
+         // A close, a newer search or an account switch may come in a pause.
+         pace.rest().await;
+         if !wanted() {
+            return Ok((found, None));
+         }
          if let Some(entry) = entry
             && has_history(&entry)
             && !bare(&entry)

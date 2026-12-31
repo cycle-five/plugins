@@ -9,6 +9,7 @@
 //! - `archive`: writes saved rows to Sunbird's exports folder
 //! - `viewer`: the message log dialog, with its search box and menu
 //! - `items`: how the log draws an entry
+//! - `pace`: gives the store up during long work, so that hooks still run
 //! - `find`: saved messages as the `message-search` library matches them, and
 //!   the roles and channel names a search takes
 //! - `dates`, `text`, `markup`, `searchable`: pure helpers, also compiled by
@@ -51,6 +52,8 @@
 //! 4. `viewer` passes over ignored and bare entries. `find` reads each of the
 //!    rest as a `message_search::Message`, and `Params::matches` decides.
 //! 5. `items` draws what matched, 25 at a time.
+//!
+//! `history` and `viewer` pause every few milliseconds meanwhile (`pace`).
 
 mod archive;
 mod dates;
@@ -58,6 +61,7 @@ mod find;
 mod history;
 mod items;
 mod markup;
+mod pace;
 mod searchable;
 mod text;
 mod viewer;
