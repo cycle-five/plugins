@@ -280,6 +280,74 @@ pub(super) fn enabled(on: bool) {
    }
 }
 
+/// Rows older than a given `(at, id)`, newest first. `+account` has the
+/// walk follow the age index instead of sorting all of an account's entries.
+const OLDER: &str = "SELECT at,id,entry FROM history WHERE +account=? AND (at,id) < (?,?)
+   ORDER BY at DESC, id DESC LIMIT ?";
+
+/// Up to `limit` of the signed-in account's messages with history that are
+/// older than `before`, an `(at, id)` key, as `(at, id, entry)` newest first.
+/// While history is not saved this is what is in memory. A saved entry that
+/// does not parse is `None`. Empty once nothing older is left.
+///
+/// Fails if history is cleared or the account switched during the read.
+pub(super) async fn page(
+   before: Option<(u64, u64)>,
+   limit: usize,
+) -> Result<Vec<(u64, u64, Option<Entry>)>, String> {
+   let before = before.unwrap_or((u64::MAX, u64::MAX));
+   if !ENABLED.get() {
+      return Ok(STATE.with_borrow(|state| {
+         let mut found = state
+            .seen
+            .iter()
+            .filter(|(_, entry)| has_history(entry))
+            .map(|(&id, entry)| (last_at(entry), id, entry))
+            .filter(|&(at, id, _)| (at, id) < before)
+            .collect::<Vec<_>>();
+         found.sort_unstable_by_key(|&(at, id, _)| std::cmp::Reverse((at, id)));
+         found
+            .into_iter()
+            .take(limit)
+            .map(|(at, id, entry)| (at, id, Some(entry.clone())))
+            .collect()
+      }));
+   }
+   let Some(account) = STATE.with_borrow(|s| s.account) else {
+      return Ok(Vec::new());
+   };
+   let generation = PENDING.with_borrow(|p| p.generation);
+   let mut limit = u64::try_from(limit).unwrap_or(u64::MAX);
+   // Large entries can pass the host's limit on one result.
+   let found = loop {
+      let args = vec![key(account), number(before.0), key(before.1), number(limit)];
+      match database::query(OLDER.into(), args).await {
+         Err(_) if limit > 1 => limit /= 2,
+         other => break other?,
+      }
+   };
+   if PENDING.with_borrow(|p| p.generation != generation)
+      || STATE.with_borrow(|s| s.account != Some(account))
+   {
+      return Err("history changed while it was read".into());
+   }
+   found
+      .rows
+      .iter()
+      .map(|row| {
+         let [Value::Integer(at), Value::Text(id), entry] = row.as_slice() else {
+            return Err("unreadable history row".to_owned());
+         };
+         let id = id.parse().map_err(|_| "unreadable history row")?;
+         let entry = match entry {
+            Value::Text(text) => Entry::parse(text),
+            _ => None,
+         };
+         Ok((u64::try_from(*at).unwrap_or(0), id, entry))
+      })
+      .collect()
+}
+
 /// Queues dealing with history past the days to keep.
 pub(super) fn prune() {
    if ENABLED.get() {

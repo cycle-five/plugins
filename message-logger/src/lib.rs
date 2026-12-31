@@ -4,6 +4,7 @@ mod dates;
 mod markup;
 mod history;
 mod text;
+mod viewer;
 
 use std::{
    cell::{
@@ -284,6 +285,8 @@ enum Hook {
    Media,
    Persist,
    Prune,
+   Logs,
+   LogsMore,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, sunbird_sdk::Choice)]
@@ -776,6 +779,7 @@ fn bind(id: Option<u64>) {
       NAMES.set(Names::default());
       FOLD.take();
       DIALOG.take();
+      viewer::close();
    }
    STATE.with_borrow_mut(|state| state.account = Some(id));
 }
@@ -2160,6 +2164,7 @@ impl Plugin for MessageLogger {
 
    async fn setting_pressed(key: String) {
       match key.as_str() {
+         "openLogs" => viewer::open().await,
          "clearSaved" => clear_saved(),
          "exportSaved" if desktop() => history::export(),
          "exportSaved" => toast("Exporting works on desktop only"),
@@ -2215,6 +2220,8 @@ impl Plugin for MessageLogger {
       match (tag, event) {
          (Hook::HistoryTabs, UiEvent::Input(at)) => pick_version(&at),
          (Hook::HistoryTabs, UiEvent::Dismissed) => DIALOG.set(None),
+         (Hook::Logs, UiEvent::Dismissed) => viewer::close(),
+         (Hook::LogsMore, UiEvent::Press) => viewer::more().await,
          _ => {},
       }
    }
@@ -2504,6 +2511,11 @@ async fn resolve_names(id: u64) {
 
 fn define_settings() {
    let mut specs = Vec::from(Options::specs());
+   specs.push(button(
+      "openLogs",
+      "Open message logs",
+      Some("Browse deleted and edited messages, newest first"),
+   ));
    specs.push(button(
       "exportSaved",
       "Export history",
